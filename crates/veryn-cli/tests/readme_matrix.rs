@@ -204,6 +204,92 @@ fn readme_matrix_tier1_requires_every_scenario() {
     }
 }
 
+/// A matrix of one lane from its rows. The summaries are counted from them.
+fn one_lane(rows: &[(&str, &str, &str)]) -> String {
+    let mut out = String::from("lane\tscenario\tstate\tdetail\n");
+    for (id, state, detail) in rows {
+        out += &format!("a/x\t{id}\t{state}\t{detail}\n");
+    }
+    let n = |state| rows.iter().filter(|row| row.1 == state).count();
+    let counts = format!(
+        "Passed={} Failed={} Unsupported={} NotRun={}",
+        n("Passed"),
+        n("Failed"),
+        n("Unsupported"),
+        n("NotRun")
+    );
+    out + &format!("lane a/x: {counts}\ntotal {}: {counts}\n", rows.len())
+}
+
+fn status_of(rows: &[(&str, &str, &str)]) -> String {
+    let block = render(&one_lane(rows)).unwrap().readme;
+    let row = block.lines().find(|l| l.starts_with("| a/x | ")).unwrap();
+    row.split(" | ").nth(1).unwrap().to_owned()
+}
+
+#[test]
+fn readme_matrix_names_only_the_exact_loop_pair() {
+    let [rebound, stable] = render::LOOP_PAIR;
+    let straight = ("straight", "Passed", "");
+    for rows in [[straight, rebound, stable], [stable, straight, rebound]] {
+        assert_eq!(status_of(&rows), render::LOOP_PAIR_OPEN);
+    }
+    let passed = |row: (&'static str, &str, &str)| (row.0, "Passed", "");
+    assert_eq!(
+        status_of(&[straight, passed(rebound), passed(stable)]),
+        "all passed"
+    );
+    for rows in [
+        // One of the two passes again.
+        vec![straight, passed(rebound), stable],
+        vec![straight, rebound, passed(stable)],
+        // One of the two is missing.
+        vec![straight, stable],
+        vec![straight, rebound],
+        // Another text, among them a wrong proof of the twin.
+        vec![straight, rebound, (stable.0, stable.1, "other")],
+        vec![
+            straight,
+            (rebound.0, rebound.1, "verdict EstablishedUnderModel"),
+            stable,
+        ],
+        // Another state.
+        vec![straight, rebound, (stable.0, "Unsupported", stable.2)],
+        vec![straight, (rebound.0, "NotRun", rebound.2), stable],
+        // A third open row.
+        vec![("straight", "Failed", "other"), rebound, stable],
+        // The same texts under another scenario.
+        vec![straight, rebound, ("alias", stable.1, stable.2)],
+    ] {
+        assert_eq!(status_of(&rows), "coverage only", "{rows:?}");
+    }
+}
+
+/// The lanes with this status are listed, so a lane that wins or loses a row changes this test.
+#[test]
+fn readme_matrix_loop_pair_lanes_are_listed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let block = render::from_root(&root).unwrap().readme;
+    let lanes = |status: &str| -> Vec<String> {
+        block
+            .lines()
+            .filter(|l| l.contains(&format!(" | {status} | ")))
+            .map(|l| l.split(" | ").next().unwrap()[2..].to_owned())
+            .collect()
+    };
+    assert_eq!(
+        lanes(render::LOOP_PAIR_OPEN),
+        [
+            "tree-sitter/javascript",
+            "tree-sitter/python",
+            "tree-sitter/tsx",
+            "tree-sitter/typescript",
+            "oxc/typescript",
+        ]
+    );
+    assert!(lanes("all passed").is_empty());
+}
+
 #[test]
 fn readme_matrix_is_deterministic() {
     let output = render(SAMPLE).unwrap();

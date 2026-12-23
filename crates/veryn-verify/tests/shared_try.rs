@@ -40,13 +40,15 @@ fn py(body: &str, tail: bool) -> String {
 #[derive(Clone, Copy, Debug)]
 enum Want {
     Proof,
+    /// Correct, but something between the check and the write costs the proof.
+    Cost,
     Candidate,
     Gap,
     Dynamic,
     Unsupported,
 }
 
-use Want::{Candidate, Dynamic, Gap, Proof, Unsupported};
+use Want::{Candidate, Cost, Dynamic, Gap, Proof, Unsupported};
 
 /// One table of bodies that share a grammar family, a function head and a
 /// tail setting.
@@ -63,6 +65,15 @@ fn source(g: Grammar, head: &str, body: &str, tail: bool) -> String {
         Python => py(body, tail),
         _ => ts(head, body, tail),
     }
+}
+
+/// A row that must prove loads `doc`, see [`fixtures::loaded`].
+fn exec_row(g: Grammar, head: &str, body: &str, wants: &[Want]) -> Run {
+    if !wants.iter().any(|want| matches!(want, Proof | Cost)) {
+        return exec(g, head, body, true);
+    }
+    let text = fixtures::loaded(g, &source(g, head, body, true));
+    run(g, fixtures::path(g), &text, &fixtures::policy(g))
 }
 
 fn exec(g: Grammar, head: &str, body: &str, tail: bool) -> Run {
@@ -100,10 +111,19 @@ fn single_state(r: &Run) -> Option<&TaskState> {
     }
 }
 
+/// The one state of a row that is right and loads its document.
+fn settled(want: Want) -> TaskState {
+    match want {
+        Proof => proof(),
+        Cost => TaskState::Unknown(vec![UnknownCause::MayMutation]),
+        _ => unreachable!("{want:?} has no single state here"),
+    }
+}
+
 /// Whether `r` matches `want` exactly.
 fn matches(r: &Run, want: Want) -> bool {
     match want {
-        Proof => single_state(r) == Some(&proof()),
+        Proof | Cost => single_state(r) == Some(&settled(want)),
         Candidate => single_state(r) == Some(&TaskState::Resolved(ResolvedClass::StaticCandidate)),
         Dynamic => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::DynamicCall])),
         Unsupported => {
@@ -123,16 +143,20 @@ fn matches(r: &Run, want: Want) -> bool {
 }
 
 /// Whether `r` has exactly `wants.len()` outcomes and outcome `n` matches
-/// `wants[n]`. Only `Proof` appears in a row with more than one want.
+/// `wants[n]`. Only `Proof` and `Cost` appear in a row with more than one want.
 fn matches_all(r: &Run, wants: &[Want]) -> bool {
     match wants {
         [want] => matches(r, *want),
         _ => {
             assert!(
-                wants.iter().all(|w| matches!(w, Proof)),
-                "only Proof may appear in a multi-want row"
+                wants.iter().all(|w| matches!(w, Proof | Cost)),
+                "only Proof and Cost may appear in a multi-want row"
             );
-            r.outcomes.len() == wants.len() && r.outcomes.iter().all(|o| state(o) == Some(&proof()))
+            r.outcomes.len() == wants.len()
+                && r.outcomes
+                    .iter()
+                    .zip(wants)
+                    .all(|(o, w)| state(o) == Some(&settled(*w)))
         }
     }
 }
@@ -406,7 +430,7 @@ const TS_CTRL: &[(&str, &[Want])] = &[
     ),
     (
         "requirePublisher(user, doc); try { k = x.y; } catch {}",
-        &[Proof],
+        &[Cost],
     ),
     (
         "try { k = x.y; } catch { return; } requirePublisher(user, doc);",
@@ -418,7 +442,7 @@ const TS_CTRL: &[(&str, &[Want])] = &[
     ),
     (
         "try { requirePublisher(user, doc); publish(doc); } catch { return; }",
-        &[Proof, Proof],
+        &[Proof, Cost],
     ),
 ];
 
@@ -442,7 +466,7 @@ const PY_CTRL: &[(&str, &[Want])] = &[
     ),
     (
         "require_publisher(user, doc)\n    try:\n        k = x.y\n    except:\n        pass",
-        &[Proof],
+        &[Cost],
     ),
 ];
 
@@ -554,18 +578,21 @@ fn try_controls() {
         (&TS_GRAMMARS, TS_HEAD, TS_CTRL),
         (&[Python], PY_HEAD, PY_CTRL),
     ];
+    let mut wrong = Vec::new();
     for (grammars, head, rows) in tables {
         for &g in grammars {
             for &(body, wants) in rows {
-                let r = exec(g, head, body, true);
-                assert!(
-                    matches_all(&r, wants),
-                    "{g:?} body {body:?}: want {wants:?}, observed {:?}",
-                    r.outcomes
-                );
+                let r = exec_row(g, head, body, wants);
+                if !matches_all(&r, wants) {
+                    let states: Vec<_> = r.outcomes.iter().map(state).collect();
+                    wrong.push(format!(
+                        "{g:?} body {body:?}: want {wants:?}, observed {states:?}"
+                    ));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // Synchronous guards establish the fact before a reachable sink.
@@ -593,7 +620,7 @@ const TS_ASYNC: &[(&str, Want)] = &[
 fn try_async_owner_gaps() {
     for g in TS_GRAMMARS {
         for &(body, want) in TS_ASYNC {
-            let r = exec(g, TS_ASYNC_HEAD, body, true);
+            let r = exec_row(g, TS_ASYNC_HEAD, body, &[want]);
             assert!(
                 matches(&r, want),
                 "{g:?} async body {body:?}: want {want:?}, observed {:?}",

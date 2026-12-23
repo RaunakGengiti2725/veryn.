@@ -8,7 +8,9 @@ mod fixtures;
 
 use adapter::Outcome;
 use veryn_core::{
-    evidence::UnknownCause::{DynamicCall, OpaqueCall, UnsupportedConstruct},
+    evidence::UnknownCause::{
+        DynamicCall, MayMutation, OpaqueCall, UnboundResource, UnsupportedConstruct,
+    },
     task::{ResolvedClass, TaskState},
 };
 use veryn_lang::universal::Grammar::{self, Python, Tsx, Typescript};
@@ -55,6 +57,13 @@ impl Case {
             policy,
             want,
         }
+    }
+
+    /// A right program. It loads its row, since an object of the caller has no proof.
+    fn proved(g: Grammar, body: &str) -> Self {
+        let mut case = Self::new(g, body, Some(PROVED));
+        case.source = fixtures::loaded(g, &case.source);
+        case
     }
 
     fn check(&self) -> String {
@@ -134,20 +143,61 @@ fn capture_escape_causes() {
 
 const PROVED: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
 const CANDIDATE: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
-const TRY: &str = "try:\n    require_publisher(user, doc)\n    f = lambda: doc\nexcept Exception:\n    return\npublish(doc)";
+const TRY: &str =
+    "try:\n    require_publisher(user, doc)\nexcept Exception:\n    return\npublish(doc)";
 
 fn positives() -> Vec<Case> {
-    let mut cases = vec![Case::new(Python, TRY, Some(PROVED))];
+    let mut cases = vec![Case::proved(Python, &format!("{TRY}\nf = lambda: doc"))];
     for g in [Typescript, Tsx] {
         for body in [
-            "for (const i of k) { const f = () => doc; } requirePublisher(user, doc); publish(doc);",
+            "requirePublisher(user, doc); publish(doc); for (const i of k) { const f = () => doc; }",
             "for (const i of k) { const d = doc; } requirePublisher(user, doc); publish(doc);",
-            "requirePublisher(user, doc); const f = function* () { yield doc; }; publish(doc);",
-            "await requirePublisher(user, doc); const f = async function* () { yield doc; }; publish(doc);",
-            "requirePublisher(user, doc); const o = { m() { return doc; } }; publish(doc);",
-            "try { requirePublisher(user, doc); const f = () => doc; } catch (e) { return; } publish(doc);",
+            "requirePublisher(user, doc); publish(doc); const f = function* () { yield doc; };",
+            "await requirePublisher(user, doc); publish(doc); const f = async function* () { yield doc; };",
+            "requirePublisher(user, doc); publish(doc); const o = { m() { return doc; } };",
+            "try { requirePublisher(user, doc); } catch (e) { return; } publish(doc); const f = () => doc;",
         ] {
-            cases.push(Case::new(g, body, Some(PROVED)));
+            cases.push(Case::proved(g, body));
+        }
+    }
+    cases
+}
+
+/// The same right programs with the function before the sink. The model does not follow what
+/// such a function does with the loaded row, so they are Unknown.
+fn prices() -> Vec<Case> {
+    let price = |g, body: &str, cause| {
+        let mut case = Case::proved(g, body);
+        case.want = Some(TaskState::Unknown(vec![cause]));
+        case
+    };
+    let made = TRY.replace("doc)\nexcept", "doc)\n    f = lambda: doc\nexcept");
+    assert_ne!(made, TRY);
+    let mut cases = vec![price(Python, &made, MayMutation)];
+    for g in [Typescript, Tsx] {
+        for (body, cause) in [
+            (
+                "for (const i of k) { const f = () => doc; } requirePublisher(user, doc); publish(doc);",
+                UnboundResource,
+            ),
+            (
+                "requirePublisher(user, doc); const f = function* () { yield doc; }; publish(doc);",
+                MayMutation,
+            ),
+            (
+                "await requirePublisher(user, doc); const f = async function* () { yield doc; }; publish(doc);",
+                MayMutation,
+            ),
+            (
+                "requirePublisher(user, doc); const o = { m() { return doc; } }; publish(doc);",
+                MayMutation,
+            ),
+            (
+                "try { requirePublisher(user, doc); const f = () => doc; } catch (e) { return; } publish(doc);",
+                MayMutation,
+            ),
+        ] {
+            cases.push(price(g, body, cause));
         }
     }
     cases
@@ -159,7 +209,7 @@ fn precision_rows_prove() {
         id::RepoPath,
         snapshot::{FileEntry, Language, PolicySource, Snapshot},
     };
-    for case in positives() {
+    for case in positives().into_iter().chain(prices()) {
         case.check();
         if case.g == Python {
             continue;
@@ -184,7 +234,12 @@ fn precision_rows_prove() {
             .iter()
             .map(|o| o.task.state.clone())
             .collect::<Vec<_>>();
-        assert_eq!(states, [PROVED], "{}", case.source);
+        assert_eq!(
+            Some(states.as_slice()),
+            case.want.as_ref().map(std::slice::from_ref),
+            "{}",
+            case.source
+        );
     }
 }
 
@@ -284,14 +339,19 @@ fn handlers() -> Vec<Case> {
         // Whatever the shadowing name holds, a failure of the check either
         // matches and returns, or leaves the function unmatched or through a
         // failing match, so publish runs only after the check returned.
-        let mut case = Case::new(Python, TRY, Some(PROVED));
+        let mut case = Case::proved(Python, TRY);
         case.source = format!("{shadow}\n{}", case.source);
         cases.push(case);
         // The swallow twin: the shadowing name can hold the real Exception
         // class, so the handler may match and fall through to publish.
         let mut twin = Case::new(Python, &TRY.replace("return", "pass"), Some(CANDIDATE));
         twin.source = format!("{shadow}\n{}", twin.source);
+        // With a loaded row the pair differs in the handler only, and it is a finding too.
+        let mut loaded = Case::proved(Python, &TRY.replace("return", "pass"));
+        loaded.source = format!("{shadow}\n{}", loaded.source);
+        loaded.want = Some(CANDIDATE);
         cases.push(twin);
+        cases.push(loaded);
     }
     cases
 }
@@ -317,8 +377,16 @@ fn creation() -> Vec<Case> {
 
 #[test]
 fn precision_negative_twins_never_prove() {
-    for case in negatives() {
+    for mut case in negatives() {
         case.check();
+        // No false proof with a loaded row either. The function before the sink can refuse it
+        // without the harm, so the exact answer is pinned on the first form only.
+        case.source = fixtures::loaded(case.g, &case.source);
+        let run = adapter::run(case.g, fixtures::path(case.g), &case.source, &case.policy);
+        assert_eq!(run.outcomes.len(), 1, "{}", case.source);
+        for (_, _, task) in run.checked() {
+            assert_ne!(task.state, PROVED, "{}", case.source);
+        }
     }
 }
 
@@ -338,9 +406,16 @@ fn generator_creation_is_not_a_call() {
 
 #[test]
 fn precision_output_is_repeatable() {
-    for case in [positives(), negatives(), escapes(), creation(), handlers()]
-        .into_iter()
-        .flatten()
+    for case in [
+        positives(),
+        prices(),
+        negatives(),
+        escapes(),
+        creation(),
+        handlers(),
+    ]
+    .into_iter()
+    .flatten()
     {
         assert_eq!(case.check(), case.check());
     }

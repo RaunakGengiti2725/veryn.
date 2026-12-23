@@ -37,7 +37,7 @@ pub(super) struct Loaders {
 
 /// All declarations for this exact table must agree. A conditional rule
 /// alone cannot supply an unconditional key.
-fn key<'a>(policy: &'a Policy, table: &str) -> Option<(&'a str, bool)> {
+pub(super) fn key<'a>(policy: &'a Policy, table: &str) -> Option<(&'a str, bool)> {
     let mut entries = policy.sinks().iter().filter_map(|sink| {
         let column = &sink.tables.get(table)?.key;
         Some((column.as_str(), sink.unsupported_cause().is_some()))

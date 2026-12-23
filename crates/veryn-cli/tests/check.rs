@@ -287,13 +287,17 @@ fn guarded_write_is_clean_with_one_established_obligation() {
 callee = {{ import = "./b", name = "save" }}
 action = "save"
 resource = "arg:0"
+[[loader]]
+callee = {{ import = "./b", name = "find" }}
+returns_row = {{ table = "items", key_arg = 0 }}
 "#
         ),
     );
     repo.write(
         "a.ts",
-        r#"import { check, save } from "./b";
-export function saveItem(user, item) {
+        r#"import { check, find, save } from "./b";
+export function saveItem(user, id) {
+  const item = find(id);
   check(user, item);
   return save(item);
 }
@@ -301,7 +305,7 @@ export function saveItem(user, item) {
     );
     repo.write(
         "b.ts",
-        "export function check(user, item) {}\nexport function save(item) { return item; }\n",
+        "export function check(user, item) {}\nexport function find(id) { return { id }; }\nexport function save(item) { return item; }\n",
     );
     let base = repo.snapshot();
     let out = repo.check(&[&base, "--json"], 0);
@@ -317,6 +321,45 @@ export function saveItem(user, item) {
         assert_eq!(entry[side]["state"], "EstablishedUnderModel");
     }
     assert!(repo.check(&[&base, "--for-agent"], 0).stdout.is_empty());
+}
+
+/// A row checked before a loop and given to the sink in each round is Unknown, because an earlier
+/// round may have changed it. The run must not look clean, neither when the loop is new nor when
+/// both sides have it. The same edit without the loop is the clean control.
+#[test]
+fn a_withheld_loop_proof_is_never_a_clean_check() {
+    let write = |repo: &Repo, body: &str| {
+        repo.write(
+            "a.ts",
+            &format!(
+                "import {{ check, find, save }} from \"./b\";\nexport function saveItem(user, id, rounds) {{\n  const item = find(id);\n  check(user, item);\n{body}}}\n"
+            ),
+        );
+    };
+    let plain = "  save(item);\n";
+    let noted = "  const note = 1;\n  save(item);\n";
+    let looped = "  for (const _round of rounds) {\n    save(item);\n  }\n";
+    for (before, after, exit) in [(plain, noted, 0), (plain, looped, 3), (looped, looped, 4)] {
+        let repo = Repo::new();
+        repo.write(
+            "policy.toml",
+            &format!(
+                "{CHECK_POLICY}\n[[sink]]\ncallee = {{ import = \"./b\", name = \"save\" }}\naction = \"save\"\nresource = \"arg:0\"\n[[loader]]\ncallee = {{ import = \"./b\", name = \"find\" }}\nreturns_row = {{ table = \"items\", key_arg = 0 }}\n"
+            ),
+        );
+        repo.write(
+            "b.ts",
+            "export function check(user, item) {}\nexport function find(id) { return { id }; }\nexport function save(item) { return item; }\n",
+        );
+        write(&repo, before);
+        let base = repo.snapshot();
+        write(&repo, after);
+        let out = repo.check(&[&base, "--json"], exit);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["clean"], exit == 0, "{after}");
+        let agent = repo.check(&[&base, "--for-agent"], exit).stdout;
+        assert_eq!(agent.is_empty(), exit == 0, "{after}");
+    }
 }
 
 #[test]
@@ -481,6 +524,79 @@ fn skipped_importers_are_reported_in_json_and_the_agent_brief() {
         assert_eq!(brief, format!("{}\n", doc["brief"].as_str().unwrap()));
         assert_eq!(brief.contains("Importers incomplete."), incomplete);
         assert!(brief.len() <= 350);
+    }
+}
+
+#[test]
+fn a_changed_package_initializer_reports_its_importers_as_incomplete() {
+    let init = "pkg/__init__.py";
+    let two = Some("LIMIT = 2\n");
+    for (importer, path, now, incomplete, edges) in [
+        ("from . import b\n", init, two, true, 0),
+        ("from .b import X\n", init, two, true, 0),
+        ("from . import b\n", init, None, true, 0),
+        // The price: nothing imports the package, and the report cannot know it.
+        ("Y = 1\n", init, two, true, 0),
+        ("from . import LIMIT\n", init, two, true, 1),
+        ("from . import b\n", "pkg/b.py", Some("X = 2\n"), false, 1),
+        ("from .b import X\n", "pkg/b.py", Some("X = 2\n"), false, 1),
+        ("from . import b\n", "pkg/my__init__.py", two, false, 0),
+    ] {
+        let r = Repo::new();
+        fs::create_dir(r.0.join("pkg")).unwrap();
+        r.write(init, "LIMIT = 1\n");
+        r.write("pkg/my__init__.py", "LIMIT = 1\n");
+        r.write("pkg/b.py", "X = 1\n");
+        r.write("pkg/a.py", importer);
+        let base = r.snapshot();
+        match now {
+            Some(text) => r.write(path, text),
+            None => fs::remove_file(r.0.join(path)).unwrap(),
+        }
+        let row = format!("{importer:?} {path} {now:?}");
+        let brief = String::from_utf8(r.check(&[&base, "--for-agent"], 4).stdout).unwrap();
+        assert_eq!(brief.contains("Importers incomplete."), incomplete, "{row}");
+        // Last, because the page is a new file of the repository for a later run.
+        let report = r.check(&[&base, "--json", "--view", "map.html"], 4);
+        let doc: Value = serde_json::from_slice(&report.stdout).unwrap();
+        assert_eq!(doc["graph"]["counts"]["imports_unknown"], 0, "{row}");
+        assert_eq!(
+            doc["graph"]["edges"].as_array().unwrap().len(),
+            edges,
+            "{row}"
+        );
+        assert_eq!(doc["importers_incomplete"], incomplete, "{row}");
+        assert_eq!(doc["clean"], false, "{row}");
+
+        let page = fs::read_to_string(r.0.join("map.html")).unwrap();
+        let card = match (incomplete, edges) {
+            (true, 0) => "<p>Importers not determined</p>",
+            (true, _) => "<p>at least 1 file imports it; other importers not determined</p>",
+            (false, 0) => "<p>No importers found</p>",
+            (false, _) => "<p>1 file imports it</p>",
+        };
+        assert!(page.contains(card), "{row}");
+        assert_eq!(
+            page.contains("importers partially determined"),
+            incomplete,
+            "{row}"
+        );
+        let none = incomplete && edges == 0;
+        // With an edge, the unchanged importer has a card of its own that says it.
+        assert_eq!(page.contains("No importers found"), !none, "{row}");
+        assert_eq!(
+            page.contains("importers not determined"),
+            incomplete,
+            "{row}"
+        );
+        assert_eq!(
+            doc["receipt"]
+                .as_str()
+                .unwrap()
+                .contains("1 files · importers not determined"),
+            none,
+            "{row}"
+        );
     }
 }
 
@@ -955,3 +1071,6 @@ fn invalid_budget_has_a_usage_dossier() {
         assert_eq!(doc["not_checked"]["snapshot"], "usage");
     }
 }
+
+#[path = "check/simple.rs"]
+mod simple;

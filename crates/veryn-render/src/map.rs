@@ -391,6 +391,12 @@ pub fn html(bytes: &[u8]) -> Result<String, String> {
     }
 }
 
+/// Open a change report on its three lanes with a plain-language summary.
+pub fn simple(bytes: &[u8]) -> Result<String, String> {
+    let doc: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    graph::render_simple(&doc)
+}
+
 /// Render a standalone change graph from a saved dossier.
 pub fn dossier(bytes: &[u8]) -> Result<String, String> {
     let doc: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;

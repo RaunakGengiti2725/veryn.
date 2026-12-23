@@ -1,7 +1,7 @@
 //! Policy-selected SQL identifiers, through the public cold report.
 use std::{fs, path::Path};
 use veryn_core::{
-    evidence::UnknownCause::{UnboundResource, UnsupportedSql},
+    evidence::UnknownCause::{MayMutation, UnboundResource, UnsupportedSql},
     id::RepoPath,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
     task::{
@@ -140,12 +140,44 @@ fn altkey_projection_requires_exact_value() {
         Resolved(EstablishedUnderModel),
         SLUG,
     );
+    // A check of the whole row covers its key and no other column. The row is loaded: a
+    // caller can fill in an object that it passes.
+    let policy = format!(
+        "{POLICY}\n[[loader]]\ncallee = {{ import = \"./db\", name = \"find\" }}\nreturns_row = {{ table = \"plans\", key_arg = 0 }}\n"
+    );
+    for (filter, param, state, binding) in [
+        (
+            "id",
+            "id",
+            Resolved(EstablishedUnderModel),
+            "sql-key:plans.id<-$1",
+        ),
+        ("slug", "slug", Resolved(StaticCandidate), SLUG),
+        (
+            "id",
+            "owner",
+            Resolved(StaticCandidate),
+            "sql-key:plans.id<-$1",
+        ),
+    ] {
+        let source = format!(
+            r#"import {{ admin }} from "./auth";
+import {{ find, query }} from "./db";
+export async function lookup(u, id) {{
+  const plan = await find(id);
+  admin(u, plan);
+  await query("SELECT title FROM plans WHERE {filter} = $1", [plan.{param}]);
+}}"#
+        );
+        assert_report(&policy, &source, state, binding);
+    }
+    // The same with the object of the caller.
     check(
         POLICY,
         "plan",
         "id = $1",
         "[plan.id]",
-        Resolved(EstablishedUnderModel),
+        Unknown(vec![UnboundResource]),
         "sql-key:plans.id<-$1",
     );
 }
@@ -287,8 +319,9 @@ fn policy_digest_unchanged_without_new_keys() {
 #[test]
 fn altkey_helper_requires_exact_value() {
     for (guard, verdict) in [
-        ("plan", StaticCandidate),
-        ("plan.slug", EstablishedUnderModel),
+        ("plan", Resolved(StaticCandidate)),
+        // Right, but the statement stands in a helper, which leaves no proof.
+        ("plan.slug", Unknown(vec![MayMutation])),
     ] {
         let source = format!(
             r#"import {{ admin }} from "./auth";
@@ -301,7 +334,7 @@ export async function lookup(u, plan) {{
   await read(plan);
 }}"#
         );
-        assert_report(POLICY, &source, Resolved(verdict), "arg-role:arg:0.slug");
+        assert_report(POLICY, &source, verdict, "arg-role:arg:0.slug");
     }
 }
 

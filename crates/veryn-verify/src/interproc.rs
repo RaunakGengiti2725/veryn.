@@ -25,6 +25,7 @@ pub(crate) use summary::summarize_file;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use veryn_core::evidence::UnknownCause;
 use veryn_core::fact::{MayEffectMask, PredicateKind};
@@ -334,6 +335,10 @@ pub struct Summaries {
     gives_extra: BTreeSet<SemanticKey>,
     /// See [`Summaries::raises_nothing`].
     raises_nothing: BTreeSet<SemanticKey>,
+    /// See [`Summaries::strictly_quiet`].
+    strictly_quiet: BTreeSet<SemanticKey>,
+    /// See [`Summaries::safe_in_handler`].
+    safe_in_handler: BTreeSet<SemanticKey>,
     /// See [`Summaries::own_writes`].
     own_writes: BTreeMap<SemanticKey, OwnWrites>,
     /// See [`Summaries::uses_objects`]. Holds the functions that do not.
@@ -347,6 +352,12 @@ pub struct Summaries {
     leaves_out_changed: bool,
     /// The summaries of the same file made that way, if they can differ from these.
     strict: Option<Box<Summaries>>,
+    /// See [`Summaries::returns_load`].
+    returns_load: BTreeMap<SemanticKey, BTreeSet<String>>,
+    /// See [`Summaries::loads`]. Has every function that is known.
+    loads: BTreeMap<SemanticKey, bool>,
+    /// See [`Summaries::gives_load`]. Clones share it, so the answer is made at most once.
+    gives_load: Option<Arc<summary::GivesLoad>>,
 }
 
 /// The map used where no helper is ever summarized.
@@ -360,6 +371,8 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     links_captures_only: BTreeSet::new(),
     gives_extra: BTreeSet::new(),
     raises_nothing: BTreeSet::new(),
+    strictly_quiet: BTreeSet::new(),
+    safe_in_handler: BTreeSet::new(),
     own_writes: BTreeMap::new(),
     uses_no_objects: BTreeSet::new(),
     starts_at_call: BTreeSet::new(),
@@ -367,6 +380,9 @@ pub static NO_SUMMARIES: Summaries = Summaries {
     imports_start_at_call: true,
     leaves_out_changed: false,
     strict: None,
+    returns_load: BTreeMap::new(),
+    loads: BTreeMap::new(),
+    gives_load: None,
 };
 
 impl Summaries {
@@ -407,6 +423,49 @@ impl Summaries {
     /// whatever it can reach.
     pub fn is_inert(&self, key: &SemanticKey) -> bool {
         self.inert.contains(key)
+    }
+
+    /// The tables of the rows that the helper returns, if every exit returns what a declared
+    /// load gave it or a constant such as `null`. A recursive helper is never listed.
+    pub(crate) fn returns_load(&self, key: &SemanticKey) -> Option<&BTreeSet<String>> {
+        self.returns_load.get(key)
+    }
+
+    /// Whether the function, a helper that it calls or a closure that it makes calls a
+    /// declared loader or a SQL sink. A function that is not known may.
+    pub(crate) fn loads(&self, key: &SemanticKey) -> bool {
+        self.loads.get(key).is_none_or(|loads| *loads)
+    }
+
+    /// Whether one of them gives a row that it loaded itself to code other than its caller,
+    /// or keeps it. A function that is not known may, and so may a recursive one that loads.
+    ///
+    /// The answer needs the value numbering of every function of the file that loads, and most
+    /// files never ask. So the first question makes it, for the whole file.
+    pub(crate) fn gives_load(&self, key: &SemanticKey) -> bool {
+        match self.loads.get(key) {
+            None => true,
+            // Only a function that loads can give a load away.
+            Some(false) => false,
+            Some(true) => self
+                .gives_load
+                .as_ref()
+                .is_some_and(|gives| gives.contains(key)),
+        }
+    }
+
+    /// Until `gives_load` is set, no known function gives a load away.
+    pub(crate) fn set_loads(&mut self, loads: BTreeMap<SemanticKey, bool>) {
+        self.loads = loads;
+        self.gives_load = None;
+    }
+
+    pub(crate) fn set_gives_load(&mut self, gives_load: summary::GivesLoad) {
+        self.gives_load = Some(Arc::new(gives_load));
+    }
+
+    pub(crate) fn add_returns_load(&mut self, key: SemanticKey, tables: BTreeSet<String>) {
+        self.returns_load.insert(key, tables);
     }
 
     pub(crate) fn set_inert(&mut self, inert: BTreeSet<SemanticKey>) {
@@ -465,6 +524,33 @@ impl Summaries {
 
     pub(crate) fn set_raises_nothing(&mut self, raises_nothing: BTreeSet<SemanticKey>) {
         self.raises_nothing = raises_nothing;
+    }
+
+    /// Whether nothing in the body of the helper, nor in a helper of the file that it calls,
+    /// can raise or run code that the analysis does not see: only `pass`, copies of literals
+    /// and locals, jumps, returns of those, and calls of such helpers with literals only.
+    /// Absence means no.
+    pub fn strictly_quiet(&self, key: &SemanticKey) -> bool {
+        self.strictly_quiet.contains(key)
+    }
+
+    /// Whether the helper raises nothing while it handles an exception, so that no value it
+    /// raises can hold that exception: every step of its handlers and `finally` bodies is one
+    /// that [`Summaries::strictly_quiet`] allows, it calls no value, and every helper of the file
+    /// that it calls or makes a closure of is such a helper too. In Python a raise while an
+    /// exception is handled, also an implicit one such as a failed attribute read, makes the
+    /// handled exception part of the new one. Absence means no.
+    pub fn safe_in_handler(&self, key: &SemanticKey) -> bool {
+        self.safe_in_handler.contains(key)
+    }
+
+    pub(crate) fn set_handler_facts(
+        &mut self,
+        strictly_quiet: BTreeSet<SemanticKey>,
+        safe_in_handler: BTreeSet<SemanticKey>,
+    ) {
+        self.strictly_quiet = strictly_quiet;
+        self.safe_in_handler = safe_in_handler;
     }
 
     /// What the body of the function writes itself. Also known for a function without a

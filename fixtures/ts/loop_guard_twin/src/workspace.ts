@@ -1,7 +1,9 @@
 import { requireWorkspaceAdmin } from "./auth";
-import { saveWorkspace } from "./db";
+import { loadWorkspace, saveWorkspace } from "./db";
 
-export async function updateWorkspace(user, ws, other, mode) {
+export async function updateWorkspace(user, wsId, otherId, mode) {
+  let ws = await loadWorkspace(wsId);
+  const other = await loadWorkspace(otherId);
   await requireWorkspaceAdmin(user, ws);
   while (mode) {
     ws = other;

@@ -4,6 +4,7 @@
 
 use veryn_core::{
     evidence::UnknownCause as Cause,
+    id::SiteKey,
     ir::{AllocKind, ConstValue, FunctionIr, Instr, InstrRef, Operand},
 };
 use veryn_lang::{sql, ts::lower::LiteralKind};
@@ -42,9 +43,50 @@ fn parse(dialect: Dialect, value: Option<&Operand>, pyformat: bool) -> Result<sq
 
 /// Decided from the call site's file, the only host signal the binder has.
 /// Anything not named as a Python source is not Python (fail closed).
-fn python_host(call: &CallRecord<'_>) -> bool {
-    let path = call.site.function().repo_path().as_str();
+fn python_host(site: &SiteKey) -> bool {
+    let path = site.function().repo_path().as_str();
     path.ends_with(".py") || path.ends_with(".pyi")
+}
+
+/// The table of the rule that the call reads with a plain `SELECT`, so that its result holds
+/// stored rows of this table, or `None`. A statement that is not a literal here is not known to.
+/// Every returned column must be a plain column too: `$1 AS owner_id` puts a value of the
+/// caller into the row.
+pub(crate) fn selects_rows(rule: &SqlSink, site: &SiteKey, args: &[Operand]) -> Option<String> {
+    let has_params = match (rule.params_arg, rule.params_from_arg) {
+        (Some(index), None) | (None, Some(index)) => args.len() > index as usize,
+        _ => false,
+    };
+    let sql = args.get(rule.sql_arg as usize);
+    let parsed = parse(rule.dialect, sql, has_params && python_host(site)).ok()?;
+    let table = parsed.table().join(".");
+    (parsed.plain_read()
+        && rule.tables.contains_key(&table)
+        && matches!(sql, Some(Operand::Const(ConstValue::Str(text))) if plain_columns(text)))
+    .then_some(table)
+}
+
+/// Whether the text between `SELECT` and the first `FROM` is a list of `*` and unquoted
+/// column names. Anything else, also an alias or a comment, is refused without a closer look.
+fn plain_columns(text: &str) -> bool {
+    let mut words = text.split_ascii_whitespace();
+    if !words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("select"))
+    {
+        return false;
+    }
+    let list: Vec<&str> = words
+        .take_while(|word| !word.eq_ignore_ascii_case("from"))
+        .collect();
+    list.join(" ").split(',').map(str::trim).all(|column| {
+        let name = column.strip_suffix(".*").unwrap_or(column);
+        column == "*"
+            || name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+    })
 }
 
 fn kind(parsed: &sql::Parsed) -> StatementKind {
@@ -76,14 +118,22 @@ fn binding(parsed: &sql::Parsed, target: &SinkTable) -> Result<(String, u32, boo
 
 /// Whether an UPDATE assigns a column that says which row this is or who owns
 /// it. The guard covers the row the WHERE clause selects, not the new value.
-/// SQLite also writes an `INTEGER PRIMARY KEY` under its row id names.
+/// SQLite also writes an `INTEGER PRIMARY KEY` under its row id names. The
+/// reverse holds too: if the policy names a key by a row id name, any column
+/// of the UPDATE may be that `INTEGER PRIMARY KEY`, and nothing here says which.
 fn moves_row(parsed: &sql::Parsed, target: &SinkTable, dialect: Dialect) -> bool {
-    let row_id = ["rowid", "_rowid_", "oid"];
-    std::iter::once(&target.key)
-        .chain(&target.parent_key)
-        .chain(&target.alternate_keys)
-        .any(|column| parsed.assigns(column))
-        || dialect == Dialect::Sqlite && row_id.iter().any(|name| parsed.assigns(name))
+    let roles = || {
+        std::iter::once(&target.key)
+            .chain(&target.parent_key)
+            .chain(&target.alternate_keys)
+    };
+    let row_id = |name: &str| {
+        dialect == Dialect::Sqlite
+            && (parsed.assigns(name) || roles().any(|column| column.eq_ignore_ascii_case(name)))
+    };
+    parsed.kind() == sql::Kind::Update
+        && (roles().any(|column| parsed.assigns(column))
+            || ["rowid", "_rowid_", "oid"].into_iter().any(row_id))
 }
 
 /// Whether two table names can mean the same table: their parts are equal from
@@ -128,23 +178,37 @@ fn joined_policy_action<'r>(parsed: &sql::Parsed, rule: &'r SqlSink) -> Option<&
     })
 }
 
-/// Whether the policy declares every joined policy table `reference` for
-/// SELECT, under exactly the name the statement writes. A joined name whose
-/// last component also names another policy table, in any ASCII case, is
-/// ambiguous, so it does not count.
+/// Whether the policy declares this joined table `reference` for SELECT, under
+/// exactly the name the statement writes. A joined name whose last component
+/// also names another policy table, in any ASCII case, is ambiguous, so it does
+/// not count.
+fn joins_reference_table(joined: &[String], rule: &SqlSink) -> bool {
+    let mut named = rule.tables.iter().filter(|(name, _)| joins(name, joined));
+    let (Some((name, table)), None) = (named.next(), named.next()) else {
+        return false;
+    };
+    name.split('.').eq(joined.iter().map(String::as_str))
+        && table.action_for.contains_key(&StatementKind::Select)
+        && declares_select(table)
+}
+
+/// Whether every joined policy table is declared `reference`. A joined table
+/// that is not in the policy does not count here.
 fn joins_only_references(parsed: &sql::Parsed, rule: &SqlSink) -> bool {
     parsed.joined().iter().all(|joined| {
-        let mut named = rule.tables.iter().filter(|(name, _)| joins(name, joined));
-        match (named.next(), named.next()) {
-            (None, _) => true,
-            (Some((name, table)), None) => {
-                name.split('.').eq(joined.iter().map(String::as_str))
-                    && table.action_for.contains_key(&StatementKind::Select)
-                    && declares_select(table)
-            }
-            (Some(_), Some(_)) => false,
-        }
+        joins_reference_table(joined, rule) || !rule.tables.keys().any(|name| joins(name, joined))
     })
+}
+
+/// Whether the statement also reads a table that the policy does not declare
+/// `reference`: one with no action for SELECT, or one that is not in the policy
+/// at all. The guard covers the row of the first table only, and nothing says
+/// who may read the rows of the other one.
+fn joins_undeclared(parsed: &sql::Parsed, rule: &SqlSink) -> bool {
+    !parsed
+        .joined()
+        .iter()
+        .all(|joined| joins_reference_table(joined, rule))
 }
 
 fn declares_select(table: &SinkTable) -> bool {
@@ -267,7 +331,7 @@ impl Scope<'_> {
             shifted(rule.sql_arg) || params_shifted,
         ));
 
-        let pyformat = values.is_some() && python_host(call);
+        let pyformat = values.is_some() && python_host(call.site);
         let parsed = match parse(rule.dialect, sql, pyformat) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -369,6 +433,11 @@ impl Scope<'_> {
                 && !self.policy.declares_loader()
                 && reads_owned_rows(&parsed, target, action, &column, alternate)
         });
+        // The guard on the key does not cover all that the statement does, so it is no
+        // proof. A finding stays one: the key itself is not guarded then.
+        let uncovered = parsed.opaque_call()
+            || moves_row(&parsed, target, rule.dialect)
+            || joins_undeclared(&parsed, rule);
         if let Some(from) = rule.params_from_arg {
             // Varargs: marker `$k` is argument `from + k - 1`, and the call
             // passes exactly one argument per parameter slot.
@@ -400,7 +469,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
-                    opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
+                    opaque_sql: uncovered,
                 };
                 return self.check(f, &sink, None, joins_reference, owner).map(Some);
             }
@@ -429,7 +498,7 @@ impl Scope<'_> {
                     action: action.clone(),
                     principal,
                     resource,
-                    opaque_sql: parsed.opaque_call() || moves_row(&parsed, target, rule.dialect),
+                    opaque_sql: uncovered,
                 };
                 return self
                     .check(f, &sink, Some(array), joins_reference, owner)

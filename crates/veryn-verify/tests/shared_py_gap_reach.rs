@@ -15,7 +15,17 @@ fn unsupported() -> TaskState {
     TaskState::Unknown(vec![Cause::UnsupportedConstruct])
 }
 
+/// The loader rule of the conformance policy. The cases of the corpus load their row.
+const PY_LOADER: &str = r#"[[loader]]
+callee = { import = "docflow.store", name = "db", method = "load_document" }
+returns_row = { table = "documents", key_arg = 0 }
+"#;
+
 fn run(g: Grammar, text: &str, entries: &[&str]) -> BTreeMap<String, TaskState> {
+    run_with(g, text, entries, "")
+}
+
+fn run_with(g: Grammar, text: &str, entries: &[&str], loader: &str) -> BTreeMap<String, TaskState> {
     let (file, language) = match g {
         Python => ("cases.py", Language::Python),
         Javascript => ("cases.js", Language::JavaScript),
@@ -42,12 +52,16 @@ establishes = {{ pred = "CanPublish", args = ["arg:0", "arg:1"] }}
 [[implies]]
 from = "CanPublish(p,r)"
 to = "Allowed(p,'publish',r)"
+[[loader]]
+callee = {{ import = "{store}", name = "load" }}
+returns_row = {{ table = "docs", key_arg = 0 }}
 [[sink]]
 callee = {{ import = "{store}", name = "publish" }}
 action = "publish"
 resource = "arg:0"
 "#
     ));
+    rules.push_str(loader);
     let parsed = policy::parse(&rules).unwrap();
     let path = RepoPath::new(file).unwrap();
     let source = || PolicySource::new(RepoPath::new("policy.toml").unwrap(), rules.as_str());
@@ -81,9 +95,11 @@ resource = "arg:0"
 }
 
 const HEAD: &str = "from docflow.auth import require_publisher
-from docflow.store import db, publish, registry
+from docflow.store import db, load, publish, registry
 ";
-const STRAIGHT: &str = "def g(user, doc):
+/// A correct function. Its row is loaded, so only a gap of the file can cost its proof.
+const STRAIGHT: &str = "async def g(user, doc_id):
+    doc = await load(doc_id)
     require_publisher(user, doc)
     publish(doc)
 ";
@@ -192,7 +208,8 @@ fn py_gap_global_write_stays_file_wide() {
 
 const QUALIFIED: &str = "import docflow.auth as auth
 
-def g(user, doc):
+async def g(user, doc_id):
+    doc = await load(doc_id)
     auth.require_publisher(user, doc)
     publish(doc)";
 
@@ -212,7 +229,8 @@ fn py_gap_module_attribute_write_stays_file_wide() {
     for (sibling, write) in [
         (QUALIFIED, "auth.require_publisher = fake"),
         (
-            r#"def g(user, doc):
+            r#"async def g(user, doc_id):
+    doc = await load(doc_id)
     registry["publisher"](user, doc)
     publish(doc)"#,
             r#"registry["publisher"] = fake"#,
@@ -268,8 +286,9 @@ fn py_gap_nonlocal_stays_file_wide() {
 #[test]
 fn py_gap_ts_unchanged() {
     let text = r#"import { requirePublisher } from "./auth";
-import { db, publish } from "./store";
-export function g(user, doc) {
+import { db, load, publish } from "./store";
+export async function g(user, id) {
+    const doc = await load(id);
     requirePublisher(user, doc);
     publish(doc);
 }
@@ -282,9 +301,9 @@ export function f(user, id, flag) {
 }"#;
     for grammar in [Typescript, Tsx, Javascript] {
         let states = run(grammar, text, &["f", "g"]);
-        // The policy declares no loader, so the row of `f` may be one that other code changed.
-        let context = TaskState::Unknown(vec![Cause::ContextUnsupported]);
-        assert_eq!(states["f"], context);
+        // The policy does not declare the loader of `f`, so its row may be any object.
+        let unbound = TaskState::Unknown(vec![Cause::UnboundResource]);
+        assert_eq!(states["f"], unbound);
         assert_eq!(states["g"], PROOF);
     }
 }
@@ -320,7 +339,7 @@ fn py_gap_r217_repro() {
             let text = format!(
                 "{base}\n\ndef {name}_c{context}(user, {args}{extra}):\n    if {condition}:\n        {body}\n"
             );
-            let states = run(Python, &text, &["straight", "wrong_resource"]);
+            let states = run_with(Python, &text, &["straight", "wrong_resource"], PY_LOADER);
             assert_eq!(states["straight"], PROOF, "{name} c{context}");
             assert_eq!(states["wrong_resource"], MISS, "{name} c{context}");
         }

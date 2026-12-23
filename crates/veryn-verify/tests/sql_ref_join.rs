@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use veryn_core::{
     evidence::{
         AssumptionId, EvidenceBody,
-        UnknownCause::{UnboundResource, UnsupportedSql},
+        UnknownCause::{MayMutation, UnboundResource, UnsupportedSql},
     },
     id::RepoPath,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
@@ -20,6 +20,12 @@ use veryn_verify::{bind::shared, cold, policy};
 
 const PROOF: TaskState = TaskState::Resolved(EstablishedUnderModel);
 const CANDIDATE: TaskState = TaskState::Resolved(StaticCandidate);
+
+/// The answer for a right statement that a helper of the file runs. Only a check and a
+/// statement that both stand in the handler leave a proof.
+fn in_helper() -> TaskState {
+    TaskState::Unknown(vec![MayMutation])
+}
 
 fn refused() -> TaskState {
     TaskState::Unknown(vec![UnsupportedSql])
@@ -330,11 +336,51 @@ fn ref_join_primary_key_and_assumptions() {
             assert_eq!(twin.state, refused(), "{form:?}: {text}");
             assert_eq!(binding(&twin), "sql-unbound");
 
-            // A joined table outside the policy adds no assumption.
+            // A joined table outside the policy is not declared either.
             let text = text.replace("kinds", "users");
             let other = one(form, Catalogues, &["id"], &text, "id");
-            assert_eq!(other.state, PROOF, "{form:?}: {text}");
-            assert_eq!(evidence(&other).assumptions, guard_proof());
+            assert_eq!(other.state, refused(), "{form:?}: {text}");
+            assert_eq!(binding(&other), binding(&control));
+        }
+    }
+}
+
+/// The second table has no action for SELECT (`notes`) or is not in the policy
+/// (`users`). The guard covers the row of `items` only, so the read is not
+/// proven. What the key alone decides stays: a finding and a missing key.
+#[test]
+fn undeclared_second_table_is_never_proven() {
+    for name in ["notes", "users", "NOTES", "public.notes", "public.users"] {
+        for join in ["JOIN", "INNER JOIN", "LEFT JOIN"] {
+            let text = JOIN.replace("JOIN kinds", &format!("{join} {name}"));
+            assert!(text.contains(&format!("{join} {name} k ON")), "{text}");
+            for declared in [Nothing, Catalogues] {
+                check(declared, &text, refused());
+                check(declared, &text.replace("i.id =", "k.id ="), unbound());
+            }
+            for form in FORMS {
+                for guards in [&["x"][..], &[]] {
+                    let task = one(form, Catalogues, guards, &text, "id");
+                    assert_eq!(task.state, CANDIDATE, "{form:?} {guards:?}: {text}");
+                    assert_eq!(binding(&task), "sql-key:items.id<-$1");
+                }
+                // The statement in a helper, answered at its caller.
+                let states = |guards: &[&str], text: &str| -> Vec<_> {
+                    tasks(form, Catalogues, guards, text, "id", true)
+                        .into_iter()
+                        .map(|task| task.state)
+                        .collect()
+                };
+                let keyed = states(&["id"], KEYED);
+                assert!(keyed.contains(&in_helper()), "{form:?}: {keyed:?}");
+                let joined = states(&["id"], &text);
+                assert!(joined.contains(&refused()), "{form:?}: {text}");
+                assert!(!joined.contains(&PROOF), "{form:?}: {text}");
+                assert!(!joined.contains(&in_helper()), "{form:?}: {text}");
+                let direct = one(form, Catalogues, &["id"], KEYED, "id").state;
+                assert_eq!(direct, PROOF, "{form:?}");
+                assert_eq!(states(&[], &text), states(&[], KEYED), "{form:?}: {text}");
+            }
         }
     }
 }
@@ -409,9 +455,14 @@ fn ref_join_key_provenance() {
             // Without the declaration nothing is proven.
             let twin = one(form, Nothing, &["id"], &text, "id");
             assert_eq!(twin.state, refused(), "{form:?}: {text}");
-            // A table outside the policy gives the same answer.
+            // A table outside the policy gives the same answer, but no proof.
             let other = text.replace("kinds", "users");
             let task = one(form, Catalogues, &["id"], &other, "id");
+            let want = if want == PROOF {
+                refused()
+            } else {
+                want.clone()
+            };
             assert_eq!(task.state, want, "{form:?}: {other}");
         }
     }
@@ -462,7 +513,7 @@ fn ref_join_all_tables() {
         check(declared, &read(&[b, a]), want);
     };
     both(Catalogues, "kinds", "lab.colors", PROOF);
-    both(Catalogues, "kinds", "users", PROOF);
+    both(Catalogues, "kinds", "users", refused());
     both(Catalogues, "kinds", "kinds", PROOF);
     // One joined policy table that is not declared.
     both(Catalogues, "kinds", "shares", refused());
@@ -521,7 +572,10 @@ fn ref_join_limits() {
                 .map(|task| task.state)
                 .collect()
         };
-        assert!(states(Catalogues, KEYED).contains(&PROOF), "{form:?}");
+        let keyed = states(Catalogues, KEYED);
+        assert!(keyed.contains(&in_helper()), "{form:?}: {keyed:?}");
+        let direct = one(form, Catalogues, &["id"], KEYED, "id").state;
+        assert_eq!(direct, PROOF, "{form:?}");
         let joined = states(Catalogues, JOIN);
         assert!(!joined.is_empty() && !joined.contains(&PROOF), "{form:?}");
         assert_eq!(joined, states(Nothing, JOIN), "{form:?}");

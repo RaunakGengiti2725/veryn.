@@ -35,13 +35,18 @@ fn path(g: Grammar) -> &'static str {
     }
 }
 
-/// One guard and the sinks the fixtures call, with an entrypoint `entry`
+/// One guard, the loader and the sinks the fixtures call, with an entrypoint `entry`
 /// (or every name in `entries`).
 fn policy_text(g: Grammar, entries: &[&str]) -> String {
-    let (auth, guard, store) = if g == Python {
-        ("docflow.auth", "require_publisher", "docflow.store")
+    let (auth, guard, store, load) = if g == Python {
+        (
+            "docflow.auth",
+            "require_publisher",
+            "docflow.store",
+            "load_document",
+        )
     } else {
-        ("./auth", "requirePublisher", "./store")
+        ("./auth", "requirePublisher", "./store", "loadDocument")
     };
     let mut text = String::from("schema_version = 0\n");
     for entry in entries {
@@ -58,6 +63,9 @@ establishes = {{ pred = "CanPublish", args = ["arg:0", "arg:1"] }}
 [[implies]]
 from = "CanPublish(p,r)"
 to = "Allowed(p,'publish',r)"
+[[loader]]
+callee = {{ import = "{store}", name = "db", method = "{load}" }}
+returns_row = {{ table = "documents", key_arg = 0 }}
 [[sink]]
 callee = {{ import = "{store}", name = "publish" }}
 action = "publish"
@@ -124,7 +132,7 @@ struct Row {
 }
 
 fn rows(report: &Report) -> Vec<Row> {
-    let mut out: Vec<Row> = report
+    let mut out: Vec<((u32, u32), Row)> = report
         .obligations
         .iter()
         .map(|f| {
@@ -140,18 +148,19 @@ fn rows(report: &Report) -> Vec<Row> {
                     ));
                 }
             }
-            Row {
+            let row = Row {
                 hint: site.callee_hint().to_owned(),
                 ordinal: site.ordinal(),
                 at: f.at.to_string(),
                 state: f.task.state.clone(),
                 id: format!("{:?}", f.task.obligation.id()),
                 origins: origins.into_iter().collect(),
-            }
+            };
+            ((f.at.line().get(), f.at.column().get()), row)
         })
         .collect();
-    out.sort_by(|a, b| a.at.cmp(&b.at));
-    out
+    out.sort_by_key(|(at, _)| *at);
+    out.into_iter().map(|(_, row)| row).collect()
 }
 
 fn lowered(g: Grammar, text: &str) -> lower::Lowered {
@@ -240,27 +249,30 @@ fn inert(g: Grammar) -> &'static str {
 fn aliased_guard(g: Grammar) -> &'static str {
     if g == Javascript {
         "import { requirePublisher as ensurePublisher } from \"./auth\";
-import { publish } from \"./store\";
+import { db, publish } from \"./store\";
 
-export function entry(user, doc) {
+export async function entry(user, docId) {
+  const doc = await db.loadDocument(docId);
   ensurePublisher(user, doc);
   publish(doc);
 }
 "
     } else if g == Python {
         "from docflow.auth import require_publisher as ensure_publisher
-from docflow.store import publish
+from docflow.store import db, publish
 
 
-def entry(user, doc):
+async def entry(user, doc_id):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     publish(doc)
 "
     } else {
         "import { requirePublisher as ensurePublisher } from \"./auth\";
-import { publish } from \"./store\";
+import { db, publish } from \"./store\";
 
-export function entry(user: number, doc: number): void {
+export async function entry(user: number, docId: number): Promise<void> {
+  const doc = await db.loadDocument(docId);
   ensurePublisher(user, doc);
   publish(doc);
 }
@@ -279,18 +291,20 @@ fn guard_line(g: Grammar, local: &str) -> String {
 fn namespace_guard(g: Grammar) -> &'static str {
     if g == Python {
         "import docflow.auth as auth
-from docflow.store import publish
+from docflow.store import db, publish
 
 
-def entry(user, doc):
+async def entry(user, doc_id):
+    doc = await db.load_document(doc_id)
     auth.require_publisher(user, doc)
     publish(doc)
 "
     } else {
         "import * as auth from \"./auth\";
-import { publish } from \"./store\";
+import { db, publish } from \"./store\";
 
-export function entry(user: number, doc: number): void {
+export async function entry(user: number, docId: number): Promise<void> {
+  const doc = await db.loadDocument(docId);
   auth.requirePublisher(user, doc);
   publish(doc);
 }
@@ -302,9 +316,10 @@ fn aliased_sink(g: Grammar, imported: &str, local: &str) -> String {
     if g == Javascript {
         format!(
             "import {{ requirePublisher }} from \"./auth\";
-import {{ {imported} as {local} }} from \"./store\";
+import {{ db, {imported} as {local} }} from \"./store\";
 
-export function entry(user, doc) {{
+export async function entry(user, docId) {{
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   {local}(doc);
 }}
@@ -313,10 +328,11 @@ export function entry(user, doc) {{
     } else if g == Python {
         format!(
             "from docflow.auth import require_publisher
-from docflow.store import {imported} as {local}
+from docflow.store import db, {imported} as {local}
 
 
-def entry(user, doc):
+async def entry(user, doc_id):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     {local}(doc)
 "
@@ -324,9 +340,10 @@ def entry(user, doc):
     } else {
         format!(
             "import {{ requirePublisher }} from \"./auth\";
-import {{ {imported} as {local} }} from \"./store\";
+import {{ db, {imported} as {local} }} from \"./store\";
 
-export function entry(user: number, doc: number): void {{
+export async function entry(user: number, docId: number): Promise<void> {{
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   {local}(doc);
 }}
@@ -335,27 +352,38 @@ export function entry(user: number, doc: number): void {{
     }
 }
 
+/// Each sink gets its own loaded and checked row.
 fn three_aliases(g: Grammar) -> &'static str {
     if g == Python {
         "from docflow.auth import require_publisher
-from docflow.store import execute, execute as run, execute as perform
+from docflow.store import db, execute, execute as run, execute as perform
 
 
-def entry(user, doc):
-    require_publisher(user, doc)
-    run(doc)
-    perform(doc)
-    execute(doc)
+async def entry(user, doc_id):
+    first = await db.load_document(doc_id)
+    require_publisher(user, first)
+    run(first)
+    second = await db.load_document(doc_id)
+    require_publisher(user, second)
+    perform(second)
+    third = await db.load_document(doc_id)
+    require_publisher(user, third)
+    execute(third)
 "
     } else {
         "import { requirePublisher } from \"./auth\";
-import { execute, execute as run, execute as perform } from \"./store\";
+import { db, execute, execute as run, execute as perform } from \"./store\";
 
-export function entry(user: number, doc: number): void {
-  requirePublisher(user, doc);
-  run(doc);
-  perform(doc);
-  execute(doc);
+export async function entry(user: number, docId: number): Promise<void> {
+  const first = await db.loadDocument(docId);
+  requirePublisher(user, first);
+  run(first);
+  const second = await db.loadDocument(docId);
+  requirePublisher(user, second);
+  perform(second);
+  const third = await db.loadDocument(docId);
+  requirePublisher(user, third);
+  execute(third);
 }
 "
     }
@@ -659,14 +687,15 @@ fn aliased_guard_origin_names_the_import() {
         let rows = rows(&report(g, text, &["entry"]));
         assert_eq!(rows.len(), 1, "{g:?}");
         assert_eq!(rows[0].state, PROOF, "{g:?}");
-        let line = if g == Python { 6 } else { 5 };
+        let line = if g == Python { 7 } else { 6 };
         assert_eq!(
             rows[0].origins,
             [(
                 guard.to_owned(),
                 0,
                 format!("{}:{line}:{}", path(g), if g == Python { 5 } else { 3 }),
-                "CanPublish(user#0,doc#0)".to_owned()
+                // The checked row is the value of the load, which has no name of its own.
+                "CanPublish(user#0,%t#2)".to_owned()
             )],
             "{g:?}"
         );
@@ -927,72 +956,118 @@ fn shared_outputs_are_unchanged_except_hints() {
             }
         }
     }
-    // The rows that giving a caller object away moves, in plain text: a digest
-    // alone would not show which way they went.
-    for (g, file, label, at, causes) in [
-        (Typescript, "cases.ts", "real", "110:3", "[OpaqueCall]"),
-        (Typescript, "cases.ts", "twin", "110:3", "[OpaqueCall]"),
-        (Tsx, "cases.tsx", "real", "110:3", "[OpaqueCall]"),
-        (Tsx, "cases.tsx", "twin", "110:3", "[OpaqueCall]"),
-        (Python, "cases.py", "real", "103:5", "[OpaqueCall]"),
-        (Python, "cases.py", "twin", "103:5", "[OpaqueCall]"),
-        (
-            Typescript,
-            "cases.ts",
-            "real",
-            "121:3",
-            "[DynamicCall, OpaqueCall]",
-        ),
-        (
-            Typescript,
-            "cases.ts",
-            "twin",
-            "121:3",
-            "[DynamicCall, OpaqueCall]",
-        ),
-        (
-            Tsx,
-            "cases.tsx",
-            "real",
-            "121:3",
-            "[DynamicCall, OpaqueCall]",
-        ),
-        (
-            Tsx,
-            "cases.tsx",
-            "twin",
-            "121:3",
-            "[DynamicCall, OpaqueCall]",
-        ),
-        (
-            Python,
-            "cases.py",
-            "real",
-            "114:5",
-            "[DynamicCall, OpaqueCall]",
-        ),
-        (
-            Python,
-            "cases.py",
-            "twin",
-            "114:5",
-            "[DynamicCall, OpaqueCall]",
-        ),
+    // The rows that a digest alone would not explain, in plain text.
+    let given = "\"Unknown\" [DynamicCall, OpaqueCall]";
+    let changed = "\"Unknown\" [MayMutation]";
+    let finding = "\"Resolved(StaticCandidate)\" ";
+    for (g, at, state) in [
+        // The hooks object goes to unknown code, and the row is no longer known after it.
+        (Typescript, "137:3", given),
+        (Tsx, "137:3", given),
+        (Python, "130:5", given),
+        // The write of the second loaded row, which nothing checks.
+        (Typescript, "124:3", finding),
+        (Tsx, "124:3", finding),
+        (Python, "117:5", finding),
+        // The check stands before the loop, so in a later round the row was already given to the sink.
+        (Typescript, "35:5", changed),
+        (Tsx, "35:5", changed),
+        (Python, "33:9", changed),
+        // KNOWN FALSE FINDING, not the wanted answer: each arm checks its own loaded row. See
+        // `two_loaded_rows_are_a_known_false_finding`.
+        (Typescript, "151:3", finding),
+        (Tsx, "151:3", finding),
     ] {
-        let row = format!("{g:?} {label} {file}:{at} \"Unknown\" {causes}");
-        assert_eq!(table.matches(&format!("{row}\n")).count(), 1, "{row}");
+        for label in ["real", "twin"] {
+            let row = format!("{g:?} {label} {}:{at} {state}", path(g));
+            assert_eq!(table.matches(&format!("{row}\n")).count(), 1, "{row}");
+        }
     }
     let digest = blake3_hex(&table);
     assert_eq!((rows_total, digest.as_str()), BASE_TABLE, "{table}");
 }
 
-/// The row count and table digest. Measured again after the hint rule, when
-/// giving one caller object away began to reach the others: the twelve rows named
-/// above became less certain and each contributing opaque call gained a located
-/// record. No row was added or removed, and none became a proof.
+/// KNOWN FALSE FINDING. Each arm checks the row that it chooses, so the code is correct and the
+/// wanted answer is Unknown or a proof. When the policy has a SQL sink with the key of the table,
+/// TypeScript and TSX report a missing check here; Python answers Unknown. The wrong twin has to
+/// stay a finding, whatever the first answer becomes. With both rows loaded
+/// before the branch, one check after the join is Unknown(MayMutation) on this route. With the
+/// load in each arm it proves.
+#[test]
+fn two_loaded_rows_are_a_known_false_finding() {
+    let finding = TaskState::Resolved(ResolvedClass::StaticCandidate);
+    for g in ALL {
+        let text = |first: &str, second: &str, after: &str| {
+            if g == Python {
+                format!(
+                    "from docflow.auth import require_publisher\nfrom docflow.store import db, publish\n\nasync def entry(user, doc_id, draft_id, use_draft):\n    draft = await db.load_document(draft_id)\n    doc = await db.load_document(doc_id)\n    if use_draft:\n        {first}\n        target = draft\n    else:\n        {second}\n        target = doc\n    {after}\n    publish(target)\n"
+                )
+            } else {
+                format!(
+                    "import {{ requirePublisher }} from \"./auth\";\nimport {{ db, publish }} from \"./store\";\n\nexport async function entry(user, docId, draftId, useDraft) {{\n  const draft = await db.loadDocument(draftId);\n  const doc = await db.loadDocument(docId);\n  let target;\n  if (useDraft) {{\n    {first}\n    target = draft;\n  }} else {{\n    {second}\n    target = doc;\n  }}\n  {after}\n  publish(target);\n}}\n"
+                )
+            }
+        };
+        let (check, none) = if g == Python {
+            ("require_publisher", "pass")
+        } else {
+            ("requirePublisher", "// no check")
+        };
+        let of = |row: &str| format!("{check}(user, {row})");
+        let state = |text: String| {
+            let rows = rows_of(g, &text);
+            assert_eq!(rows.len(), 1, "{g:?}\n{text}");
+            rows[0].state.clone()
+        };
+        let known = if g == Python {
+            unknown(&[Cause::UnsupportedConstruct])
+        } else {
+            finding.clone()
+        };
+        assert_eq!(state(text(&of("draft"), &of("doc"), none)), known, "{g:?}");
+        for wrong in [
+            text(&of("draft"), none, none),
+            text(none, &of("doc"), none),
+            text(&of("doc"), &of("draft"), none),
+        ] {
+            let answer = state(wrong);
+            assert_ne!(answer, PROOF, "{g:?}");
+            if g != Python {
+                assert_eq!(answer, finding, "{g:?}");
+            }
+        }
+        // Each arm loads its own row, and one check follows the join.
+        let late = |after: &str| {
+            state(if g == Python {
+                format!(
+                    "from docflow.auth import require_publisher\nfrom docflow.store import db, publish\n\nasync def entry(user, doc_id, draft_id, use_draft):\n    if use_draft:\n        target = await db.load_document(draft_id)\n    else:\n        target = await db.load_document(doc_id)\n    {after}\n    publish(target)\n"
+                )
+            } else {
+                format!(
+                    "import {{ requirePublisher }} from \"./auth\";\nimport {{ db, publish }} from \"./store\";\n\nexport async function entry(user, docId, draftId, useDraft) {{\n  let target;\n  if (useDraft) {{\n    target = await db.loadDocument(draftId);\n  }} else {{\n    target = await db.loadDocument(docId);\n  }}\n  {after}\n  publish(target);\n}}\n"
+                )
+            })
+        };
+        let (checked, unchecked) = (late(&of("target")), late(none));
+        assert_ne!(unchecked, PROOF, "{g:?}");
+        if g != Python {
+            assert_eq!((checked, unchecked), (PROOF, finding.clone()), "{g:?}");
+        }
+        let after = state(text(none, none, &of("target")));
+        if g == Python {
+            assert_ne!(after, finding, "{g:?}");
+        } else {
+            assert_eq!(after, unknown(&[Cause::MayMutation]), "{g:?}");
+        }
+    }
+}
+
+/// The row count and table digest, reviewed case by case against the cases that took their row
+/// as a parameter: no row became a proof, every proof but `stableLoop` stayed one, and
+/// `distinctJoin` in TypeScript and TSX changed its answer, as named above.
 const BASE_TABLE: (usize, &str) = (
     120,
-    "b3:66154523a1694392d9143684fe1f3f5e81815ac19ed3f95fb5d673cf799f1abd",
+    "b3:9fe338cd7ee99f8b63fa59080a4c21748759c7a637c34cad7081b91fbcb1c74d",
 );
 
 fn class(s: &TaskState) -> String {
@@ -1289,9 +1364,9 @@ const PINNED_IDS: [&str; 42] = [
 fn hoisted_declarations_shadow_the_import() {
     for g in [Javascript, Typescript, Tsx] {
         let (params, ret) = if g == Javascript {
-            ("user, doc", "")
+            ("user, docId", "")
         } else {
-            ("user: number, doc: number", ": void")
+            ("user: number, docId: number", ": Promise<void>")
         };
         for decl in [
             "  var requirePublisher = other;",
@@ -1299,9 +1374,10 @@ fn hoisted_declarations_shadow_the_import() {
         ] {
             let text = format!(
                 "import {{ requirePublisher }} from \"./auth\";
-import {{ publish }} from \"./store\";
+import {{ db, publish }} from \"./store\";
 
-export function entry({params}){ret} {{
+export async function entry({params}){ret} {{
+  const doc = await db.loadDocument(docId);
   requirePublisher(user, doc);
   publish(doc);
 {decl}

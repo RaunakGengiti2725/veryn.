@@ -1,7 +1,7 @@
 use veryn_core::{
     evidence::UnknownCause,
     id::RepoPath,
-    ir::{Callee, Instr, LocalName, Operand},
+    ir::{Callee, Field, Instr, LocalName, Operand},
 };
 use veryn_lang::{
     shared::{Kind, lower::*},
@@ -37,8 +37,13 @@ fn imports(b: &Body) -> Vec<(&str, &str)> {
                     },
                 ..
             } => {
-                assert!(member_path.is_empty());
-                Some((specifier.as_str(), imported_name.as_str()))
+                // A method of an imported object is named by the method.
+                let name = match &member_path[..] {
+                    [] => imported_name.as_str(),
+                    [method] => method.as_str(),
+                    _ => panic!("{member_path:?}"),
+                };
+                Some((specifier.as_str(), name))
             }
             _ => None,
         })
@@ -327,15 +332,22 @@ fn inert_conformance_files() {
         let src = std::str::from_utf8(bytes).unwrap();
         let u = unit(g, src);
         let defs = &u.inventory.mapped.index.definitions;
-        let (name, alias, auth, store) = if g == Python {
+        let (name, alias, auth, store, load) = if g == Python {
             (
                 "require_publisher",
                 "ensure_publisher",
                 "docflow.auth",
                 "docflow.store",
+                "load_document",
             )
         } else {
-            ("requirePublisher", "ensurePublisher", "./auth", "./store")
+            (
+                "requirePublisher",
+                "ensurePublisher",
+                "./auth",
+                "./store",
+                "loadDocument",
+            )
         };
         // Both try statements are mapped. The same-name local in owner
         // 17 still prevents unique resolution of the original import.
@@ -381,8 +393,7 @@ fn inert_conformance_files() {
         // function, so no function is gapped and only the module-level gap
         // remains. TSX matches TypeScript: its inert JSX banner is a value
         // gap (confined gap reach), so owner 17's call of the shadowing local
-        // (cases.tsx line 120) no longer gaps and its three calls (38 to
-        // 40) are mapped.
+        // no longer gaps and its four calls (53 to 56) are mapped.
         let missing: &[usize] = match g {
             Python => &[18],
             _ => &[],
@@ -394,10 +405,11 @@ fn inert_conformance_files() {
         }
         let lowered: Vec<usize> = (0..u.inventory.mapped.index.calls.len()).collect();
         let expected: &[usize] = if g == Python {
-            // Every site but those of the gapped owner 18 (41 to 43).
+            // Every site but those of the gapped owner 18 (57 to 61).
             &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 44, 45,
+                23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+                44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 62, 63, 64,
             ]
         } else {
             &lowered
@@ -413,19 +425,25 @@ fn inert_conformance_files() {
         // The check-carrying bodies: owner 5 (alias import) and owner 16
         // (computed callee). Python lowers owner 16 and owner 17, whose
         // shadowing local carries no check.
-        let checked: &[[usize; 2]] = if g == Python {
-            &[[36, 37]]
+        // Each loads its row first.
+        let checked: &[[usize; 3]] = if g == Python {
+            &[[50, 51, 52]]
         } else {
-            &[[11, 12], [36, 37]]
+            &[[15, 16, 17], [50, 51, 52]]
         };
         let import = |module: &str, name: &str| Callee::Import {
             specifier: module.into(),
             imported_name: name.into(),
             member_path: vec![],
         };
+        let loading = Callee::Import {
+            specifier: store.into(),
+            imported_name: "db".into(),
+            member_path: vec![Field::new(load)],
+        };
         assert_eq!(u.bodies.len(), defs.len() - missing.len());
         for pair in checked {
-            let owner = if pair[0] == 11 { 5 } else { 16 };
+            let owner = if pair[0] == 15 { 5 } else { 16 };
             let b = body(&u, owner);
             let calls: Vec<_> =
                 b.ir.blocks()
@@ -446,13 +464,13 @@ fn inert_conformance_files() {
                     reason: veryn_core::ir::UnsupportedReason::ComputedCallee,
                     dst: Some(dst),
                     ..
-                } = b.ir.blocks()[0].instrs()[2]
+                } = b.ir.blocks()[0].instrs()[6]
                 else {
                     panic!()
                 };
                 Callee::Dynamic(Operand::Local(dst))
             };
-            assert_eq!(calls, [&first, &import(store, "publish")]);
+            assert_eq!(calls, [&loading, &first, &import(store, "publish")]);
             for (&n, callee) in pair.iter().zip(calls) {
                 let (id, r) = u.sites[n].unwrap();
                 assert_eq!(u.bodies[id].owner, Some(owner));
@@ -483,11 +501,14 @@ fn inert_conformance_files() {
                         .any(|r| r.key.name.as_ref() == name && r.binding.is_ok())
                 );
                 shadow_call(&isolated, name, false);
-                assert_eq!(imports(body(&isolated, 0)), [(store, "publish")]);
+                assert_eq!(
+                    imports(body(&isolated, 0)),
+                    [(store, load), (store, "publish")]
+                );
             } else {
                 assert_eq!(
                     imports(body(&isolated, 0)),
-                    [(auth, name), (store, "publish")]
+                    [(store, load), (auth, name), (store, "publish")]
                 );
             }
         }

@@ -262,8 +262,15 @@ pub(super) const RUST: Modules = Modules {
 };
 
 /// The policy for one entry under one shared model, or `None` for a model
-/// the adapters do not know.
-pub(super) fn text(m: &Modules, file: &str, entry: &str, model: &str) -> Option<String> {
+/// the adapters do not know. `loads` says that the cases of the grammar load their row;
+/// the loader model declares its loader in any case.
+pub(super) fn text(
+    m: &Modules,
+    file: &str,
+    entry: &str,
+    model: &str,
+    loads: bool,
+) -> Option<String> {
     // A TOML basic string escapes a backslash (the PHP namespace separator).
     let toml = |s: &str| s.replace('\\', "\\\\");
     let (auth, guard, store, publish, db) = (
@@ -288,6 +295,15 @@ from = "CanPublish(p,r)"
 to = "Allowed(p,'publish',r)"
 "#
     );
+    if loads || model == "docflow.loader" {
+        text.push_str(&format!(
+            r#"[[loader]]
+callee = {{ import = "{store}", name = "{db}", method = "{load}" }}
+returns_row = {{ table = "documents", key_arg = 0 }}
+"#,
+            load = m.load
+        ));
+    }
     match model {
         "docflow.publish" => text.push_str(&format!(
             r#"[[sink]]
@@ -297,15 +313,6 @@ resource = "arg:0"
 "#
         )),
         "docflow.sql" | "docflow.loader" => {
-            if model == "docflow.loader" {
-                text.push_str(&format!(
-                    r#"[[loader]]
-callee = {{ import = "{store}", name = "{db}", method = "{load}" }}
-returns_row = {{ table = "documents", key_arg = 0 }}
-"#,
-                    load = m.load
-                ));
-            }
             text.push_str(&format!(
                 r#"[[sink]]
 callee = {{ import = "{store}", name = "{db}", method = "{execute}" }}

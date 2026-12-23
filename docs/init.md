@@ -95,6 +95,8 @@ init never chooses the `kind` of a guard. Every guard proposal says `kind = "EDI
 `returns_bool`, `async_returns_bool` or `returns_checked`. A wrong kind can make a call
 count as a check although the guard has not refused yet, or has refused in a way the
 handler ignores, so only a person who knows how the guard refuses can choose it.
+In this version `returns_checked` gives no proof on TypeScript, TSX, JavaScript or Python,
+see [limits.md](limits.md).
 
 Below the `kind`, a comment lists the facts init saw, with no recommendation:
 

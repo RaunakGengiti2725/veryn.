@@ -10,7 +10,7 @@ source = "cases.py"
 entry = "straight"
 policy = "docflow.publish"
 sink = "publish"
-line = 10
+line = 11
 column = 5
 call_column = 5
 site = "publish("
@@ -18,6 +18,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "both_arms"
@@ -25,7 +26,7 @@ source = "cases.py"
 entry = "both_arms"
 policy = "docflow.publish"
 sink = "publish"
-line = 18
+line = 20
 column = 5
 call_column = 5
 site = "publish("
@@ -33,6 +34,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "alias"
@@ -40,7 +42,7 @@ source = "cases.py"
 entry = "alias"
 policy = "docflow.publish"
 sink = "publish"
-line = 24
+line = 27
 column = 5
 call_column = 5
 site = "publish("
@@ -48,6 +50,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "stable_loop"
@@ -55,7 +58,7 @@ source = "cases.py"
 entry = "stable_loop"
 policy = "docflow.publish"
 sink = "publish"
-line = 30
+line = 33
 column = 9
 call_column = 9
 site = "publish("
@@ -70,7 +73,7 @@ source = "cases.py"
 entry = "failure_exits"
 policy = "docflow.publish"
 sink = "publish"
-line = 38
+line = 42
 column = 5
 call_column = 5
 site = "publish("
@@ -78,6 +81,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "imported_check"
@@ -85,7 +89,7 @@ source = "cases.py"
 entry = "imported_check"
 policy = "docflow.publish"
 sink = "publish"
-line = 43
+line = 48
 column = 5
 call_column = 5
 site = "publish("
@@ -93,6 +97,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "ensure_publisher"
 guard_origin = "from docflow.auth import require_publisher as ensure_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "sql_key"
@@ -100,7 +105,7 @@ source = "cases.py"
 entry = "sql_key"
 policy = "docflow.sql"
 sink = "execute"
-line = 48
+line = 54
 column = 8
 call_column = 5
 site = "db.execute("
@@ -108,6 +113,7 @@ sink_symbol = "docflow.store.db.execute"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "loader_equal"
@@ -115,7 +121,7 @@ source = "cases.py"
 entry = "loader_equal"
 policy = "docflow.loader"
 sink = "execute"
-line = 54
+line = 60
 column = 8
 call_column = 5
 site = "db.execute("
@@ -131,7 +137,7 @@ source = "cases.py"
 entry = "wrong_resource"
 policy = "docflow.publish"
 sink = "publish"
-line = 59
+line = 67
 column = 5
 call_column = 5
 site = "publish("
@@ -139,6 +145,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "wrong_principal"
@@ -146,7 +153,7 @@ source = "cases.py"
 entry = "wrong_principal"
 policy = "docflow.publish"
 sink = "publish"
-line = 64
+line = 73
 column = 5
 call_column = 5
 site = "publish("
@@ -154,6 +161,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "one_arm"
@@ -161,7 +169,7 @@ source = "cases.py"
 entry = "one_arm"
 policy = "docflow.publish"
 sink = "publish"
-line = 70
+line = 80
 column = 5
 call_column = 5
 site = "publish("
@@ -169,6 +177,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "rebound"
@@ -176,7 +185,7 @@ source = "cases.py"
 entry = "rebound"
 policy = "docflow.publish"
 sink = "publish"
-line = 76
+line = 88
 column = 5
 call_column = 5
 site = "publish("
@@ -184,6 +193,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "loop_rebound"
@@ -191,7 +201,7 @@ source = "cases.py"
 entry = "loop_rebound"
 policy = "docflow.publish"
 sink = "publish"
-line = 82
+line = 94
 column = 9
 call_column = 9
 site = "publish("
@@ -206,7 +216,7 @@ source = "cases.py"
 entry = "failure_swallowed"
 policy = "docflow.publish"
 sink = "publish"
-line = 91
+line = 104
 column = 5
 call_column = 5
 site = "publish("
@@ -214,6 +224,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "sql_wrong_key"
@@ -221,7 +232,7 @@ source = "cases.py"
 entry = "sql_wrong_key"
 policy = "docflow.sql"
 sink = "execute"
-line = 96
+line = 110
 column = 8
 call_column = 5
 site = "db.execute("
@@ -229,6 +240,7 @@ sink_symbol = "docflow.store.db.execute"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "loader_other"
@@ -236,7 +248,7 @@ source = "cases.py"
 entry = "loader_other"
 policy = "docflow.loader"
 sink = "execute"
-line = 103
+line = 117
 column = 8
 call_column = 5
 site = "db.execute("
@@ -252,13 +264,14 @@ source = "cases.py"
 entry = "dynamic_call"
 policy = "docflow.publish"
 sink = "publish"
-line = 108
+line = 123
 column = 5
 call_column = 5
 site = "publish("
 sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "checks[kind]"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "shadowed_check"
@@ -266,7 +279,7 @@ source = "cases.py"
 entry = "shadowed_check"
 policy = "docflow.publish"
 sink = "publish"
-line = 114
+line = 130
 column = 5
 call_column = 5
 site = "publish("
@@ -274,6 +287,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "distinct_join"
@@ -281,7 +295,7 @@ source = "cases.py"
 entry = "distinct_join"
 policy = "docflow.publish"
 sink = "publish"
-line = 124
+line = 142
 column = 5
 call_column = 5
 site = "publish("
@@ -289,6 +303,7 @@ sink_symbol = "docflow.store.publish"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"
 
 [[case]]
 id = "sql_nonliteral"
@@ -296,7 +311,7 @@ source = "cases.py"
 entry = "sql_nonliteral"
 policy = "docflow.sql"
 sink = "execute"
-line = 129
+line = 148
 column = 8
 call_column = 5
 site = "db.execute("
@@ -304,3 +319,4 @@ sink_symbol = "docflow.store.db.execute"
 guard_symbol = "docflow.auth.require_publisher"
 guard_call = "require_publisher"
 guard_origin = "from docflow.auth import AccessDenied, require_publisher"
+loader_symbol = "docflow.store.db.load_document"

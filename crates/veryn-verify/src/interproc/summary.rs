@@ -5,12 +5,13 @@
 //! component are summarized together by a bounded fixpoint ([`super::scc`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use veryn_core::evidence::UnknownCause;
 use veryn_core::id::SemanticKey;
 use veryn_core::ir::{
-    AllocKind, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, LocalName,
-    OpaqueReason, Operand, Point, Terminator, UnsupportedReason,
+    AllocKind, Block, Callee, FunctionCoverage, FunctionIr, Instr, InstrRef, LocalId, LocalName,
+    OpaqueReason, Operand, PendingKind, Point, Terminator, UnsupportedReason,
 };
 
 use super::{
@@ -20,6 +21,7 @@ use super::{
 use super::{callgraph, scc};
 use crate::bind::input::BindingInput;
 use crate::budget::{Budget, DEFAULT_MAX_FINALLY_CONTEXTS};
+use crate::perm::compile::{gives_own_load, loaded_tables};
 use crate::perm::must::{self, Analysis};
 use crate::perm::transfer::{CallModel, value_at};
 use crate::perm::{Argument, FactKey, Triggers, Unsupported};
@@ -115,8 +117,19 @@ pub(crate) fn summarize(
     // Before any summary, so that a helper that gives a closure away is
     // summarized with the same answer its callers get.
     let mut summaries = inert_only(functions);
+    set_load_facts(&mut summaries, functions, policy);
     summaries.set_gives_extra(gives_extra(functions, policy));
     summaries.set_raises_nothing(raises_nothing(&nodes, &by_key));
+    let quiet = shrink(&nodes, |key, found| {
+        let function = by_key[key];
+        let all: BTreeSet<usize> = (0..function.blocks().len()).collect();
+        blocks_allowed(function, &all, found)
+    });
+    let safe = shrink(&nodes, |key, found| {
+        let function = by_key[key];
+        blocks_allowed(function, &handler_region(function), &quiet) && calls_only(function, found)
+    });
+    summaries.set_handler_facts(quiet, safe);
     summaries.set_uses_no_objects(uses_no_objects(functions, policy));
     let mut strict = summaries.clone();
     strict.set_leaves_out_changed();
@@ -161,7 +174,15 @@ fn summarize_components(
             continue;
         }
         for key in component {
-            let mut summary = summarize_one(by_key[key], policy, summaries);
+            let (mut summary, values) = summarize_with_values(by_key[key], policy, summaries);
+            // Also for an Unknown summary: a helper that returns an awaited row has one,
+            // because a caller cannot name the object. This walk reads the body itself.
+            // Both sets need the record: a proof has to hold with each of them.
+            if let Some(tables) =
+                values.and_then(|vn| returns_load(by_key[key], policy, summaries, &vn))
+            {
+                summaries.add_returns_load(key.clone(), tables);
+            }
             // Set before any caller is summarized, so callers compose with it.
             // Only eligible helpers reach this point; the flag never makes a
             // callee eligible, and an Unknown summary keeps no flag.
@@ -359,6 +380,168 @@ fn uses_no_objects(functions: &[&FunctionIr], policy: &Policy) -> BTreeSet<Seman
             return found;
         }
     }
+}
+
+/// Starts with every candidate and takes out what fails `keeps` until nothing changes, so a
+/// recursive helper is covered too.
+fn shrink(
+    candidates: &BTreeSet<SemanticKey>,
+    keeps: impl Fn(&SemanticKey, &BTreeSet<SemanticKey>) -> bool,
+) -> BTreeSet<SemanticKey> {
+    let mut found = candidates.clone();
+    loop {
+        let left: BTreeSet<SemanticKey> = found
+            .iter()
+            .filter(|key| keeps(key, &found))
+            .cloned()
+            .collect();
+        if left.len() == found.len() {
+            return found;
+        }
+        found = left;
+    }
+}
+
+/// The blocks that may run while the function handles an exception: every block that the
+/// entry does not reach when no step fails and nothing is raised, and every `finally` body.
+/// A `finally` that runs on the normal path counts too, which only costs precision. The code
+/// after a handler is reached without a failure as well, and there no exception is handled
+/// any more.
+/// Blocks are named by their index in [`FunctionIr::blocks`].
+pub(crate) fn handler_region(function: &FunctionIr) -> BTreeSet<usize> {
+    let is_exception = |local: &LocalId| {
+        matches!(
+            &function.locals()[local.index()],
+            LocalName::Source(name) if name == "#exception"
+        )
+    };
+    let mut normal = BTreeSet::new();
+    let mut work = vec![function.entry()];
+    while let Some(at) = work.pop() {
+        if !normal.insert(at.index()) {
+            continue;
+        }
+        let Some(block) = function.block(at) else {
+            continue;
+        };
+        // A `raise` that the function catches itself writes the exception slot and jumps to
+        // the handler.
+        if block
+            .instrs()
+            .iter()
+            .any(|instr| matches!(instr, Instr::Assign { dst, .. } if is_exception(dst)))
+        {
+            continue;
+        }
+        match block.terminator() {
+            Terminator::Goto(next) => work.push(*next),
+            Terminator::Branch { then_, else_, .. } => work.extend([*then_, *else_]),
+            Terminator::Region { normal: next, .. }
+            | Terminator::Completion { normal: next, .. } => {
+                work.push(*next);
+            }
+            // The continuation after a `finally` that rethrows runs only on a failure.
+            Terminator::EnterFinally {
+                kind,
+                resume,
+                entry,
+                ..
+            } => {
+                work.push(*entry);
+                if *kind != PendingKind::Throw {
+                    work.push(*resume);
+                }
+            }
+            Terminator::ExitFinally { .. }
+            | Terminator::Return(_)
+            | Terminator::Throw(_)
+            | Terminator::Unknown(_) => {}
+        }
+    }
+    let mut region: BTreeSet<usize> = (0..function.blocks().len())
+        .filter(|at| !normal.contains(at))
+        .collect();
+    for finalizer in function.finalizers() {
+        region.extend(finalizer.body.iter().map(|at| at.index()));
+    }
+    region
+}
+
+/// Whether every step of `blocks` is one that raises nothing and runs no code that the
+/// analysis does not see, calling only helpers in `quiet` with literals. This is a list of
+/// what is allowed, so a new instruction is never allowed by accident: in Python almost any
+/// step can raise, such as an attribute read, a subscript, an operator or the truth of a value.
+/// A typed clause, a bare `raise` and a `finally` around a step that can fail are lowered with
+/// an unsupported step. Such a body is partial, so the helper is no candidate for these facts.
+fn blocks_allowed(
+    function: &FunctionIr,
+    blocks: &BTreeSet<usize>,
+    quiet: &BTreeSet<SemanticKey>,
+) -> bool {
+    let is_exception = |local: &LocalId| {
+        matches!(
+            &function.locals()[local.index()],
+            LocalName::Source(name) if name == "#exception"
+        )
+    };
+    function
+        .blocks()
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| blocks.contains(at))
+        .all(|(_, block)| allowed_while_handling(block, quiet, &is_exception))
+}
+
+/// See [`blocks_allowed`].
+fn allowed_while_handling(
+    block: &Block,
+    quiet: &BTreeSet<SemanticKey>,
+    is_exception: &dyn Fn(&LocalId) -> bool,
+) -> bool {
+    let literal = |operand: &Operand| matches!(operand, Operand::Const(_));
+    let steps = block.instrs().iter().all(|instr| match instr {
+        Instr::Assign { dst, .. } => !is_exception(dst),
+        Instr::Call {
+            callee: Callee::Local(key),
+            args,
+            ..
+        } => quiet.contains(key) && args.iter().all(literal),
+        _ => false,
+    });
+    steps
+        && match block.terminator() {
+            Terminator::Goto(_)
+            | Terminator::EnterFinally { .. }
+            | Terminator::ExitFinally { .. }
+            | Terminator::Region { .. }
+            | Terminator::Completion { .. }
+            | Terminator::Return(None) => true,
+            Terminator::Return(Some(value)) => literal(value) || matches!(value, Operand::Local(_)),
+            // A user value may run code to say whether it is true.
+            Terminator::Branch { cond, .. } => literal(cond),
+            Terminator::Throw(_) | Terminator::Unknown(_) => false,
+        }
+}
+
+/// Whether the function calls no value and only helpers, or closures, of `safe`.
+fn calls_only(function: &FunctionIr, safe: &BTreeSet<SemanticKey>) -> bool {
+    function.blocks().iter().all(|block| {
+        block.instrs().iter().all(|instr| match instr {
+            Instr::Call {
+                callee: Callee::Local(key),
+                ..
+            } => safe.contains(key),
+            Instr::Call {
+                callee: Callee::Dynamic(_),
+                ..
+            } => false,
+            Instr::Alloc {
+                kind: AllocKind::Closure { func, .. },
+                ..
+            } => safe.contains(func),
+            _ => true,
+        })
+    })
 }
 
 /// A helper is a candidate only when it has complete IR and is not a
@@ -1110,6 +1293,16 @@ pub(super) fn summarize_one(
     policy: &Policy,
     nested: &Summaries,
 ) -> BehaviorSummary {
+    summarize_with_values(function, policy, nested).0
+}
+
+/// The summary, and the value numbering that it rests on unless a budget was exceeded.
+/// Numbering is the most expensive step for a large function, so it is made only once.
+fn summarize_with_values(
+    function: &FunctionIr,
+    policy: &Policy,
+    nested: &Summaries,
+) -> (BehaviorSummary, Option<ValueNumbering>) {
     let key = function.key().clone();
     let analysis = match must::with_principal(
         function,
@@ -1124,7 +1317,10 @@ pub(super) fn summarize_one(
         nested,
     ) {
         Ok(analysis) => analysis,
-        Err(cause) => return BehaviorSummary::unknown(key, BTreeSet::from([cause])),
+        Err(cause) => {
+            let unknown = BehaviorSummary::unknown(key, BTreeSet::from([cause]));
+            return (unknown, None);
+        }
     };
     // A rule that needs context the helper cannot supply leaves the
     // helper's facts undecided.
@@ -1151,12 +1347,189 @@ pub(super) fn summarize_one(
         }
     }
     if !context.is_empty() {
-        return BehaviorSummary::unknown(key, context);
+        let unknown = BehaviorSummary::unknown(key, context);
+        return (unknown, Some(analysis.values));
     }
     let calls = CallModel::with_summaries(policy, nested);
     let mut summary = describe(function, &analysis, nested);
     summary.may_effects = calls.effects(function, &analysis.values);
-    summary
+    (summary, Some(analysis.values))
+}
+
+/// Adds every function that runs one of `found`, or one that is not known. `runs` has an
+/// entry for each known function.
+fn add_callers<'a>(
+    found: &mut BTreeSet<&'a SemanticKey>,
+    runs: &BTreeMap<&'a SemanticKey, BTreeSet<&'a SemanticKey>>,
+) {
+    loop {
+        let before = found.len();
+        for (key, targets) in runs {
+            if targets
+                .iter()
+                .any(|target| found.contains(target) || !runs.contains_key(target))
+            {
+                found.insert(*key);
+            }
+        }
+        if found.len() == before {
+            return;
+        }
+    }
+}
+
+/// Fills [`Summaries::loads`] and prepares [`Summaries::gives_load`]. Needs no summary, so
+/// the languages without helper summaries have these facts too. To be called before the facts
+/// that are set later, see [`GivesLoad::early`].
+pub(crate) fn set_load_facts(
+    summaries: &mut Summaries,
+    functions: &[&FunctionIr],
+    policy: &Policy,
+) {
+    // A key or a name that is declared twice has no body that a call can be bound to.
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+    for function in functions {
+        *names.entry(function.key().qualified_symbol()).or_default() += 1;
+    }
+    let bodies: BTreeMap<&SemanticKey, &FunctionIr> = functions
+        .iter()
+        .filter(|function| names[function.key().qualified_symbol()] == 1)
+        .map(|function| (function.key(), *function))
+        .collect();
+    let mut runs: BTreeMap<&SemanticKey, BTreeSet<&SemanticKey>> = BTreeMap::new();
+    let mut loads = BTreeSet::new();
+    let model = CallModel::with_summaries(policy, summaries);
+    for (&key, function) in &bodies {
+        let targets = runs.entry(key).or_default();
+        for instr in function.blocks().iter().flat_map(|block| block.instrs()) {
+            match instr {
+                Instr::Call { callee, .. } => {
+                    if model.is_load(policy, callee) {
+                        loads.insert(key);
+                    }
+                    if let Callee::Local(target) = callee {
+                        targets.insert(target);
+                    }
+                }
+                Instr::Alloc {
+                    kind: AllocKind::Closure { func, .. },
+                    ..
+                } => {
+                    targets.insert(func);
+                }
+                _ => {}
+            }
+        }
+    }
+    add_callers(&mut loads, &runs);
+    let known = bodies
+        .keys()
+        .map(|&key| (key.clone(), loads.contains(key)))
+        .collect();
+    summaries.set_loads(known);
+    if loads.is_empty() {
+        return;
+    }
+    let gives_load = GivesLoad {
+        policy: policy.clone(),
+        bodies: loads
+            .into_iter()
+            .map(|key| (key.clone(), bodies[key].clone()))
+            .collect(),
+        runs: runs
+            .into_iter()
+            .map(|(key, targets)| (key.clone(), targets.into_iter().cloned().collect()))
+            .collect(),
+        early: summaries.clone(),
+        found: OnceLock::new(),
+    };
+    summaries.set_gives_load(gives_load);
+}
+
+/// The functions of one file that give a load away, see [`Summaries::gives_load`]. They are
+/// found at the first question.
+#[derive(Debug)]
+pub(crate) struct GivesLoad {
+    policy: Policy,
+    /// The functions that load.
+    bodies: BTreeMap<SemanticKey, FunctionIr>,
+    /// What each known function calls or makes a closure of.
+    runs: BTreeMap<SemanticKey, BTreeSet<SemanticKey>>,
+    /// The summaries when the facts were set. They have no helper and none of the facts that
+    /// are set later, and by them no known function gives a load away. The answer must not
+    /// depend on when it is asked for, so it is made with these and never with the summaries
+    /// that ask. As they have no `gives_load`, it never waits for itself.
+    early: Summaries,
+    found: OnceLock<BTreeSet<SemanticKey>>,
+}
+
+impl GivesLoad {
+    pub(crate) fn contains(&self, key: &SemanticKey) -> bool {
+        self.found.get_or_init(|| self.find()).contains(key)
+    }
+
+    fn find(&self) -> BTreeSet<SemanticKey> {
+        let runs: BTreeMap<&SemanticKey, BTreeSet<&SemanticKey>> = self
+            .runs
+            .iter()
+            .map(|(key, targets)| (key, targets.iter().collect()))
+            .collect();
+        let recursive = |start: &SemanticKey| {
+            let mut seen = BTreeSet::new();
+            let mut pending: Vec<_> = runs[start].iter().copied().collect();
+            while let Some(key) = pending.pop() {
+                if seen.insert(key) {
+                    pending.extend(runs.get(key).into_iter().flatten().copied());
+                }
+            }
+            seen.contains(start)
+        };
+        let calls = CallModel::with_summaries(&self.policy, &self.early);
+        let mut gives: BTreeSet<&SemanticKey> = self
+            .bodies
+            .iter()
+            .filter(|(key, function)| {
+                recursive(key)
+                    || vn::number(function, &calls, vn::Limits::default()).map_or(true, |vn| {
+                        gives_own_load(function, &self.policy, &vn, &calls)
+                    })
+            })
+            .map(|(key, _)| key)
+            .collect();
+        add_callers(&mut gives, &runs);
+        gives.into_iter().cloned().collect()
+    }
+}
+
+/// See [`Summaries::returns_load`]. `vn` was made with `nested`.
+fn returns_load(
+    function: &FunctionIr,
+    policy: &Policy,
+    nested: &Summaries,
+    vn: &ValueNumbering,
+) -> Option<BTreeSet<String>> {
+    // What it returns can only be a loaded row if something in it loads.
+    if !nested.loads(function.key()) {
+        return None;
+    }
+    let calls = CallModel::with_summaries(policy, nested);
+    let mut tables = BTreeSet::new();
+    for &block in vn.cfg().rpo() {
+        let value = match function.block(block)?.terminator() {
+            Terminator::Return(value) => value,
+            // What such an exit returns is not known.
+            Terminator::Unknown(_) => return None,
+            _ => continue,
+        };
+        match value {
+            None | Some(Operand::Const(_)) => {}
+            Some(value) => {
+                let returned = value_at(vn, Point::Terminator(block), value)?;
+                tables.extend(loaded_tables(function, policy, vn, &calls, returned)?);
+            }
+        }
+    }
+    (!tables.is_empty()).then_some(tables)
 }
 
 fn describe(function: &FunctionIr, analysis: &Analysis, nested: &Summaries) -> BehaviorSummary {
@@ -1563,6 +1936,171 @@ mod tests {
         b.finish().unwrap()
     }
 
+    /// `safe_in_handler` of the helper `attempt` in Python source that is lowered as a whole.
+    fn safe(source: &str) -> bool {
+        safe_with_gap(source, false)
+    }
+
+    /// Like [`safe`], and `gap` says whether a function of the source is not lowered as a whole.
+    fn safe_with_gap(source: &str, gap: bool) -> bool {
+        use veryn_lang::{shared::lower::lower, universal::Grammar};
+        let path = RepoPath::new("src/a.py").unwrap();
+        let lowered = lower(Grammar::Python, &path, source.as_bytes()).unwrap();
+        // A gap without an owner is the module body, which is not lowered when one function of
+        // the module uses another.
+        let found = lowered.gaps.iter().find(|gap| gap.owner.is_some());
+        assert_eq!(found.is_some(), gap, "{source}\n{found:?}");
+        let functions: Vec<&FunctionIr> = lowered.bodies.iter().map(|body| &body.ir).collect();
+        let declared = super::shared_declared_async(&lowered.bodies);
+        let found = summarize(&functions, &declared, &policy(), 8);
+        let attempt = functions
+            .iter()
+            .find(|function| function.key().qualified_symbol() == "attempt")
+            .unwrap();
+        found.safe_in_handler(attempt.key())
+    }
+
+    /// A function that only makes another one has no handler. Known loss: the name of an import is
+    /// a captured name in the inner function, whose body is then partial, so it is not known to
+    /// raise nothing. That costs the maker too.
+    #[test]
+    fn python_function_that_is_made_and_calls_an_import() {
+        let made = |step: &str| {
+            format!("def attempt(row, o):\n    def inner(r):\n        {step}\n    return inner\n")
+        };
+        assert!(safe(&made("x = r.missing")));
+        assert!(safe(&made("mystery(r)")));
+        let imported = format!("from helpers import mystery\n{}", made("mystery(r)"));
+        assert!(!safe_with_gap(&imported, true));
+    }
+
+    /// Every step of an `except` must be one that raises nothing.
+    #[test]
+    fn python_handlers_that_raise_nothing() {
+        let attempt = |clause: &str, step: &str| {
+            format!(
+                "def attempt(row, o):\n    try:\n        mystery(row)\n    {clause}:\n        {step}\n"
+            )
+        };
+        let quiet = "def quiet(x):\n    return x\n";
+        let fail = "def fail(x):\n    raise x\n";
+        for (clause, step, expected) in [
+            ("except", "pass", true),
+            ("except", "x = 1", true),
+            ("except", "return o", true),
+            ("except", "quiet(1)", true),
+            ("except", "raise o", false),
+            ("except", "x = o.missing", false),
+            ("except", "quiet(o)", false),
+            ("except", "fail(1)", false),
+            ("except", "calc(1)", false),
+            // The body of these is partial, so the helper is never safe, whatever its handler
+            // does. These rows say nothing about the list of allowed steps.
+            ("except", "raise", false),
+            ("except Exception", "pass", false),
+            ("except KeyError", "pass", false),
+            ("except Exception as e", "pass", false),
+            ("except Exception as e", "return e", false),
+            ("finally", "pass", false),
+        ] {
+            let source = format!("{quiet}{fail}{}", attempt(clause, step));
+            assert_eq!(safe(&source), expected, "{source}");
+        }
+        // A write of an attribute is not lowered on Python, so this helper has no body at all.
+        let write = attempt("except", "o.x = 1");
+        let path = RepoPath::new("src/a.py").unwrap();
+        let grammar = veryn_lang::universal::Grammar::Python;
+        let lowered = veryn_lang::shared::lower::lower(grammar, &path, write.as_bytes()).unwrap();
+        assert!(
+            lowered.gaps.iter().any(|gap| gap.owner.is_some()),
+            "{write}"
+        );
+        let named = |name: &str| name == "attempt";
+        assert!(
+            !lowered
+                .bodies
+                .iter()
+                .any(|body| named(body.ir.key().qualified_symbol()))
+        );
+        // What the helper calls or makes counts too, and so does a value that it calls.
+        for (step, expected) in [("pass", true), ("raise o", false)] {
+            let inner = format!(
+                "def attempt(row, o):\n    def inner(r):\n        try:\n            mystery(r)\n        except:\n            {step}\n    return inner\n"
+            );
+            assert_eq!(safe(&inner), expected, "{inner}");
+            let other = attempt("except", step).replace("attempt", "other");
+            let outer = format!("{other}def attempt(row, o):\n    other(row, o)\n");
+            assert_eq!(safe(&outer), expected, "{outer}");
+        }
+        assert!(!safe("def attempt(row, o):\n    row(o)\n"));
+        // The raise is in the `try` or after the handler, so no exception is handled there.
+        assert!(safe(
+            "def attempt(row, o):\n    try:\n        raise o\n    except:\n        pass\n"
+        ));
+        assert!(safe(
+            "def attempt(row, o):\n    try:\n        mystery(row)\n    except:\n        pass\n    raise o\n"
+        ));
+    }
+
+    /// The calls that may run while an exception is handled, by the name of what is called.
+    #[test]
+    fn python_calls_in_a_handler() {
+        use veryn_lang::{shared::lower::lower, universal::Grammar};
+        for (body, expected) in [
+            (
+                "try:\n        a()\n    except:\n        b()\n    c()",
+                vec!["b"],
+            ),
+            (
+                "try:\n        a()\n    except KeyError:\n        b()\n    c()",
+                vec!["b"],
+            ),
+            (
+                "try:\n        a()\n    finally:\n        b()\n    c()",
+                vec!["b"],
+            ),
+            // This `try` always fails, so `c` is reached only through the handler and counts too,
+            // although no exception is handled there. That only costs proofs.
+            (
+                "try:\n        raise x\n    except:\n        b()\n    c()",
+                vec!["b", "c"],
+            ),
+            (
+                "try:\n        a()\n    except:\n        pass\n    else:\n        b()\n    c()",
+                vec![],
+            ),
+        ] {
+            let source = format!("def h(x):\n    {body}\n");
+            let path = RepoPath::new("src/a.py").unwrap();
+            let lowered = lower(Grammar::Python, &path, source.as_bytes()).unwrap();
+            let function = lowered
+                .bodies
+                .iter()
+                .map(|body| &body.ir)
+                .find(|ir| ir.key().qualified_symbol() == "h")
+                .unwrap_or_else(|| panic!("{source}\n{:?}", lowered.gaps));
+            let region = super::handler_region(function);
+            let mut found = std::collections::BTreeSet::new();
+            for (at, block) in function.blocks().iter().enumerate() {
+                for instr in block.instrs() {
+                    if let Instr::Call {
+                        callee: Callee::Opaque { name, .. },
+                        ..
+                    } = instr
+                        && region.contains(&at)
+                    {
+                        found.insert(name.as_str());
+                    }
+                }
+            }
+            assert_eq!(
+                found,
+                expected.into_iter().collect(),
+                "{source}\n{function}"
+            );
+        }
+    }
+
     /// `may_throw` is set by a call, a field access, a throw or an Unknown
     /// terminator, and only a body with none of them clears it.
     #[test]
@@ -1831,5 +2369,470 @@ mod tests {
             forward.iter().collect::<Vec<_>>(),
             reverse.iter().collect::<Vec<_>>()
         );
+    }
+}
+
+/// [`Summaries::gives_load`] is found at the first question. These tests compare it with the
+/// answer that is computed at once, on both routes.
+#[cfg(test)]
+mod load_fact_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use veryn_core::id::{RepoPath, SemanticKey};
+    use veryn_core::ir::{AllocKind, Callee, FunctionIr, Instr};
+    use veryn_lang::universal::Grammar;
+
+    use super::super::DEFAULT_MAX_SCC_ITERS;
+    use super::{CallModel, Summaries, add_callers, gives_own_load, inert_only, summarize, vn};
+    use crate::policy::{self, Policy, ProjectPolicy};
+
+    const POLICY: &str = r#"schema_version = 0
+[[entrypoint]]
+match = { file = "src/a.ts", export = "run" }
+principal = "param:0"
+[[guard]]
+callee = { import = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[guard]]
+callee = { lang = "python", module = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[guard]]
+callee = { lang = "javascript", module = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[guard]]
+callee = { lang = "tsx", module = "authlib", name = "admin" }
+kind = "throws"
+establishes = { pred = "Admin", args = ["arg:0", "arg:1"] }
+[[implies]]
+from = "Admin(p, r)"
+to = "Allowed(p, 'update', r)"
+[[loader]]
+callee = { import = "dblib", name = "fetch" }
+returns_row = { table = "t", key_arg = 0 }
+[[sink]]
+callee = { import = "dblib", name = "query" }
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+[sink.tables.t]
+key = "id"
+action_for = { UPDATE = "update" }
+"#;
+
+    const SCRIPT: &str = r#"import { admin } from "authlib";
+import { fetch } from "dblib";
+import { mystery } from "helpers";
+function check(u, x) { admin(u, x); }
+async function returned(id) { const row = await fetch(id); return row; }
+async function handed(id) { const row = await fetch(id); mystery(row); }
+async function through(id) { await handed(id); }
+async function again(id) { const row = await fetch(id); await again(id); return row; }
+function plain(x) { return 1; }
+"#;
+
+    /// With the finished summaries `check` is known to change nothing, so the row would not
+    /// count as changed. It is not lowered as a whole on the shared route.
+    const SCRIPT_CHOSEN: &str = r#"async function chosen(u, id, w, flag) {
+  let r = await fetch(id);
+  if (flag) { r = w; }
+  check(u, w);
+  return r;
+}
+"#;
+
+    const PYTHON: &str = r#"from authlib import admin
+from dblib import fetch
+from helpers import mystery
+def plain(x):
+    return 1
+def check(u, x):
+    admin(u, x)
+async def returned(id):
+    row = await fetch(id)
+    return row
+async def handed(id):
+    row = await fetch(id)
+    mystery(row)
+async def through(id):
+    await handed(id)
+async def again(id):
+    row = await fetch(id)
+    await again(id)
+    return row
+async def chosen(id, v):
+    r = await fetch(id)
+    try:
+        mystery(v)
+    except Exception as e:
+        plain(r)
+        mystery()
+    return r
+"#;
+
+    /// Name, whether it loads, whether it gives the load away.
+    const EXPECTED: [(&str, bool, bool); 6] = [
+        ("returned", true, false),
+        ("handed", true, true),
+        ("through", true, true),
+        ("again", true, true),
+        ("chosen", true, true),
+        ("plain", false, false),
+    ];
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Route {
+        TypeScript,
+        Shared(Grammar),
+    }
+
+    const ROUTES: [Route; 4] = [
+        Route::TypeScript,
+        Route::Shared(Grammar::Python),
+        Route::Shared(Grammar::Javascript),
+        Route::Shared(Grammar::Tsx),
+    ];
+
+    impl Route {
+        /// Without them the finished summaries say nothing about `chosen` that is new.
+        fn has_helper_summaries(self) -> bool {
+            matches!(self, Self::TypeScript | Self::Shared(Grammar::Python))
+        }
+    }
+
+    fn sample(route: Route) -> (&'static str, String) {
+        match route {
+            Route::TypeScript => ("src/a.ts", format!("{SCRIPT}{SCRIPT_CHOSEN}")),
+            Route::Shared(Grammar::Python) => ("src/a.py", PYTHON.to_owned()),
+            Route::Shared(Grammar::Javascript) => ("src/a.js", SCRIPT.to_owned()),
+            Route::Shared(_) => ("src/a.tsx", SCRIPT.to_owned()),
+        }
+    }
+
+    /// Runs `look` with the functions of the file and with the summaries that the route makes
+    /// for it. `Err` says why the route has none.
+    fn on_route<T>(
+        route: Route,
+        path: &str,
+        source: &[u8],
+        text: &str,
+        look: impl FnOnce(&[&FunctionIr], Summaries, &Policy) -> T,
+    ) -> Result<T, String> {
+        let path = RepoPath::new(path).map_err(|error| format!("{error:?}"))?;
+        match route {
+            Route::TypeScript => {
+                let policy = policy::parse_project(text).map_err(|error| format!("{error:?}"))?;
+                let policy = policy.legacy();
+                let model = CallModel::new(policy);
+                let files = [(&path, source)];
+                let lowered = veryn_lang::ts::lower::batch(&files, |call| {
+                    crate::bind::classify(&model, call)
+                });
+                let lowered = lowered
+                    .into_iter()
+                    .next()
+                    .ok_or("no file")?
+                    .map_err(|error| format!("{error:?}"))?;
+                let functions: Vec<_> = lowered.module.functions().iter().collect();
+                let made = summarize(
+                    &functions,
+                    &lowered.declared_async,
+                    policy,
+                    DEFAULT_MAX_SCC_ITERS,
+                );
+                Ok(look(&functions, made, policy))
+            }
+            Route::Shared(grammar) => {
+                let policy = ProjectPolicy::project_grammar(text, grammar)
+                    .map_err(|error| format!("{error:?}"))?;
+                let lowered = veryn_lang::shared::lower::lower(grammar, &path, source)
+                    .map_err(|error| format!("{error:?}"))?;
+                let input = crate::bind::input::BindingInput::from_shared(&lowered, source);
+                let functions: Vec<_> = input.functions.values().filter_map(|f| f.ir).collect();
+                let made = crate::bind::shared::summaries(
+                    grammar,
+                    &lowered,
+                    &input,
+                    &policy,
+                    DEFAULT_MAX_SCC_ITERS,
+                );
+                Ok(look(&functions, made, &policy))
+            }
+        }
+    }
+
+    fn on_sample<T>(route: Route, look: impl FnOnce(&[&FunctionIr], Summaries, &Policy) -> T) -> T {
+        let (path, source) = sample(route);
+        on_route(route, path, source.as_bytes(), POLICY, look)
+            .unwrap_or_else(|error| panic!("{route:?}: {error}"))
+    }
+
+    fn named<'a>(functions: &[&'a FunctionIr], name: &str) -> &'a SemanticKey {
+        let mut keys = functions.iter().map(|function| function.key());
+        keys.find(|key| key.qualified_symbol() == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    /// Both answers of every known function, computed at once with `state` or, without one,
+    /// with the summaries that have no other fact yet.
+    fn at_once(
+        functions: &[&FunctionIr],
+        policy: &Policy,
+        state: Option<&Summaries>,
+    ) -> BTreeMap<SemanticKey, (bool, bool)> {
+        let count = |key: &SemanticKey| {
+            let name = key.qualified_symbol();
+            functions
+                .iter()
+                .filter(|function| function.key().qualified_symbol() == name)
+                .count()
+        };
+        let bodies: BTreeMap<&SemanticKey, &FunctionIr> = functions
+            .iter()
+            .filter(|function| count(function.key()) == 1)
+            .map(|function| (function.key(), *function))
+            .collect();
+        let mut early = state.cloned().unwrap_or_else(|| inert_only(functions));
+        let mut runs: BTreeMap<&SemanticKey, BTreeSet<&SemanticKey>> = BTreeMap::new();
+        let mut loads = BTreeSet::new();
+        let model = CallModel::with_summaries(policy, &early);
+        for (&key, function) in &bodies {
+            let targets = runs.entry(key).or_default();
+            for instr in function.blocks().iter().flat_map(|block| block.instrs()) {
+                match instr {
+                    Instr::Call { callee, .. } => {
+                        if model.is_load(policy, callee) {
+                            loads.insert(key);
+                        }
+                        if let Callee::Local(target) = callee {
+                            targets.insert(target);
+                        }
+                    }
+                    Instr::Alloc {
+                        kind: AllocKind::Closure { func, .. },
+                        ..
+                    } => {
+                        targets.insert(func);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        add_callers(&mut loads, &runs);
+        early.set_loads(
+            bodies
+                .keys()
+                .map(|&key| (key.clone(), loads.contains(key)))
+                .collect(),
+        );
+        let recursive = |start: &SemanticKey| {
+            let mut seen = BTreeSet::new();
+            let mut pending: Vec<_> = runs[start].iter().copied().collect();
+            while let Some(key) = pending.pop() {
+                if seen.insert(key) {
+                    pending.extend(runs.get(key).into_iter().flatten().copied());
+                }
+            }
+            seen.contains(start)
+        };
+        let calls = CallModel::with_summaries(policy, &early);
+        let mut gives: BTreeSet<&SemanticKey> = loads
+            .iter()
+            .copied()
+            .filter(|key| {
+                recursive(key)
+                    || vn::number(bodies[key], &calls, vn::Limits::default())
+                        .map_or(true, |vn| gives_own_load(bodies[key], policy, &vn, &calls))
+            })
+            .collect();
+        add_callers(&mut gives, &runs);
+        bodies
+            .keys()
+            .map(|&key| (key.clone(), (loads.contains(key), gives.contains(key))))
+            .collect()
+    }
+
+    fn asked(functions: &[&FunctionIr], known: &Summaries) -> BTreeMap<SemanticKey, (bool, bool)> {
+        functions
+            .iter()
+            .map(|function| function.key())
+            .map(|key| (key.clone(), (known.loads(key), known.gives_load(key))))
+            .collect()
+    }
+
+    fn is_found(known: &Summaries) -> bool {
+        let gives_load = known.gives_load.as_ref().expect("a function that loads");
+        gives_load.found.get().is_some()
+    }
+
+    #[test]
+    fn gives_load_of_every_kind_of_function() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, policy| {
+                for (name, loads, gives) in EXPECTED {
+                    if name == "chosen" && !route.has_helper_summaries() {
+                        continue;
+                    }
+                    let key = named(functions, name);
+                    let found = (known.loads(key), known.gives_load(key));
+                    assert_eq!(found, (loads, gives), "{route:?} {name}");
+                }
+                let first = at_once(functions, policy, None);
+                assert_eq!(asked(functions, &known), first, "{route:?}");
+                // A function that is not known, and any function without these facts.
+                let other = RepoPath::new("src/other.ts").unwrap();
+                let other = SemanticKey::new(other, "returned", 0).unwrap();
+                assert!(known.loads(&other) && known.gives_load(&other), "{route:?}");
+                let none = inert_only(functions);
+                let plain = named(functions, "plain");
+                assert!(none.loads(plain) && none.gives_load(plain), "{route:?}");
+            });
+        }
+    }
+
+    /// The summaries that ask know more than the first facts, and the answer must not use it:
+    /// if `gives_load` is false, a row may count as one that nobody changed.
+    #[test]
+    fn gives_load_does_not_use_the_finished_summaries() {
+        for route in ROUTES
+            .into_iter()
+            .filter(|route| route.has_helper_summaries())
+        {
+            on_sample(route, |functions, known, policy| {
+                let chosen = named(functions, "chosen");
+                let mut finished = known.clone();
+                finished.gives_load = None;
+                let other = at_once(functions, policy, Some(&finished));
+                assert_eq!(other[chosen], (true, false), "{route:?}");
+                assert!(known.gives_load(chosen), "{route:?}");
+            });
+        }
+    }
+
+    /// The first question may come from the second answer of an obligation.
+    #[test]
+    fn gives_load_does_not_depend_on_who_asks_first() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, policy| {
+                let first = at_once(functions, policy, None);
+                assert!(!is_found(&known), "{route:?}");
+                let strict = known.strict();
+                assert!(strict.leaves_out_changed(), "{route:?}");
+                assert_eq!(asked(functions, &strict), first, "{route:?}");
+                assert_eq!(asked(functions, &known), first, "{route:?}");
+            });
+        }
+    }
+
+    /// No fact that a route sets later may reach the summaries that `gives_load` is made with,
+    /// whether or not it could change an answer today.
+    #[test]
+    fn gives_load_is_made_with_the_first_facts_only() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, _| {
+                let early = &known.gives_load.as_ref().unwrap().early;
+                let mut first = inert_only(functions);
+                first.set_loads(known.loads.clone());
+                assert_eq!(format!("{early:?}"), format!("{first:?}"), "{route:?}");
+                assert!(!early.leaves_out_changed() && early.gives_load.is_none());
+                assert_ne!(format!("{known:?}"), format!("{first:?}"), "{route:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn clones_share_the_answer_of_gives_load() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, _| {
+                let copy = known.clone();
+                let strict = known.strict().into_owned();
+                assert!(!is_found(&copy) && !is_found(&strict), "{route:?}");
+                assert!(known.gives_load(named(functions, "handed")), "{route:?}");
+                for other in [&copy, &strict] {
+                    let (a, b) = (&known.gives_load, &other.gives_load);
+                    assert!(Arc::ptr_eq(a.as_ref().unwrap(), b.as_ref().unwrap()));
+                    assert!(is_found(other), "{route:?}");
+                    assert_eq!(asked(functions, other), asked(functions, &known));
+                }
+            });
+        }
+    }
+
+    /// Neither the route nor a question about a function that does not load numbers one.
+    #[test]
+    fn gives_load_is_not_made_without_a_question() {
+        for route in ROUTES {
+            on_sample(route, |functions, known, _| {
+                assert!(!is_found(&known), "{route:?}");
+                assert!(known.loads(named(functions, "handed")), "{route:?}");
+                assert!(!known.gives_load(named(functions, "plain")), "{route:?}");
+                assert!(!is_found(&known), "{route:?}");
+            });
+            let (path, source) = sample(route);
+            let source = source.replace("dblib", "otherlib");
+            let loads = on_route(route, path, source.as_bytes(), POLICY, |_, known, _| {
+                known.gives_load.is_some()
+            });
+            assert_eq!(loads, Ok(false), "{route:?}");
+        }
+    }
+
+    fn files_below(top: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(top).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files_below(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn gives_load_of_every_fixture() {
+        let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let mut files = Vec::new();
+        files_below(&top, &mut files);
+        files.sort();
+        let mut loading: BTreeMap<Route, usize> = BTreeMap::new();
+        for policy in &files {
+            if policy.file_name().is_none_or(|name| name != "policy.toml") {
+                continue;
+            }
+            let folder = policy.parent().unwrap();
+            let text = std::fs::read_to_string(policy).unwrap();
+            for file in files.iter().filter(|file| file.starts_with(folder)) {
+                let routes: &[Route] = match file.extension().and_then(|end| end.to_str()) {
+                    Some("ts") => &[Route::TypeScript],
+                    Some("js") => &[Route::Shared(Grammar::Javascript)],
+                    Some("tsx") => &[Route::Shared(Grammar::Tsx)],
+                    Some("py") => &[Route::Shared(Grammar::Python)],
+                    _ => continue,
+                };
+                let path = file.strip_prefix(folder).unwrap().to_str().unwrap();
+                let source = std::fs::read(file).unwrap();
+                for &route in routes {
+                    // Not every policy or file of the fixtures is one for every route.
+                    let count =
+                        on_route(route, path, &source, &text, |functions, known, policy| {
+                            let first = at_once(functions, policy, None);
+                            for (key, found) in asked(functions, &known) {
+                                // A name that is declared twice is not known.
+                                let first = first.get(&key).copied().unwrap_or((true, true));
+                                assert_eq!(found, first, "{route:?} {} {key:?}", file.display());
+                            }
+                            first.values().filter(|(loads, _)| *loads).count()
+                        });
+                    *loading.entry(route).or_default() += count.unwrap_or(0);
+                }
+            }
+        }
+        for route in ROUTES {
+            assert!(loading[&route] > 0, "{route:?} {loading:?}");
+        }
     }
 }

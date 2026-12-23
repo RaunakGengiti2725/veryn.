@@ -14,6 +14,9 @@ concurrency:
   group: release-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  RELEASE_TAG: v1.0.0-preview.1
+
 jobs:
   build:
     strategy:
@@ -21,7 +24,7 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
@@ -36,10 +39,30 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check the installer and plugin without network access
+        run: python3 -I tests/installer.py
       - run: rustup toolchain install 1.100.1 --profile minimal
       - if: matrix.target == 'x86_64-apple-darwin'
         run: rustup target add x86_64-apple-darwin --toolchain 1.100.1
+      - name: Use the Rust toolchain's LLD on Linux ARM64
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sysroot=$(rustc +1.100.1 --print sysroot)
+          lld="$sysroot/lib/rustlib/$TARGET/bin/gcc-ld/ld.lld"
+          test -x "$lld"
+          command -v clang
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=--ld-path=$lld" >> "$GITHUB_ENV"
       - run: cargo +1.100.1 build --release --locked -p veryn-cli --bin veryn --target "$TARGET"
+      - name: Check required glibc versions before packaging
+        if: endsWith(matrix.target, '-unknown-linux-gnu')
+        shell: bash
+        run: |
+          set -euo pipefail
+          LC_ALL=C readelf -VW "target/$TARGET/release/veryn" |
+            python3 -I tests/installer.py --check-glibc
       - name: Check fixture bytes (skip cross-built x86_64-apple-darwin)
         if: matrix.target != 'x86_64-apple-darwin'
         run: |
@@ -49,11 +72,7 @@ jobs:
       - name: Package binary and compute SHA-256
         shell: bash
         run: |
-          version=dev
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="$GITHUB_REF_NAME"
-          fi
-          archive="veryn-$version-$TARGET.tar.gz"
+          archive="veryn-$RELEASE_TAG-$TARGET.tar.gz"
           mkdir -p package/docs dist
           cp "target/$TARGET/release/veryn" package/
           cp docs/install.md package/docs/
@@ -76,7 +95,115 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # This checks local files only. It skips public downloads, the Claude Code
+  # plugin, Intel Macs and Linux systems using musl.
+  first-map:
+    needs: build
+    name: First map from local files (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: veryn-*
+      - name: Install from local archives and check the first map
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(cd -P "$RUNNER_TEMP" && mktemp -d "$PWD/first-map.XXXXXXXX")
+          installer="$root/install.sh"
+          archive="dist/veryn-$TARGET/veryn-$RELEASE_TAG-$TARGET.tar.gz"
+          # The renderer checks all four archives against their checksum files.
+          python3 -I scripts/pin-installer.py "$RELEASE_TAG" dist > "$installer"
+          digest() {
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              shasum -a 256
+            else
+              sha256sum
+            fi | cut -d ' ' -f 1
+          }
+          installer_sha=$(digest < "$installer")
+          archive_sha=$(digest < "$archive")
+          binary_sha=$(tar -xOzf "$archive" veryn | digest)
+          python3 -I tests/first_map.py "$installer" "$archive" \
+            --installer-sha "$installer_sha" --archive-sha "$archive_sha" \
+            --binary-sha "$binary_sha" --root "$root" --machine "$TARGET"
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: fixtures/ts/cp01_workspace_family
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: veryn-${{ matrix.target }}
+          path: dist
+      - name: Verify the downloaded archive and run its binary in a clean directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$PWD/fixtures/ts/cp01_workspace_family"
+          cd dist
+          archive="veryn-$RELEASE_TAG-$TARGET.tar.gz"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 "$archive" | cmp - "$archive.sha256"
+          else
+            sha256sum "$archive" | cmp - "$archive.sha256"
+          fi
+          clean=$(mktemp -d "$RUNNER_TEMP/veryn.XXXXXXXX")
+          tar -xzf "$archive" -C "$clean"
+          cd "$clean"
+          test -x veryn
+          test -s docs/install.md
+          test -s LICENSE-APACHE
+          test -s LICENSE-MIT
+          case "$TARGET" in
+            x86_64-apple-darwin) lipo veryn -verify_arch x86_64 ;;
+            aarch64-apple-darwin) lipo veryn -verify_arch arm64 ;;
+            *-unknown-linux-gnu) [[ "$(uname -m)" == "${TARGET%%-*}" ]] || exit 1 ;;
+            *) exit 1 ;;
+          esac
+          version=$(./veryn --version)
+          [[ "$version" == "veryn ${RELEASE_TAG#v}" ]] || exit 1
+          ./veryn analyze "$fixture" --format json --pretty --threads 1 > actual.json
+          cmp "$fixture/expected.json" actual.json
+
   npm-pack:
+    if: github.ref_type != 'tag'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -94,10 +221,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=dev
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            VERSION="$GITHUB_REF_NAME"
-          fi
+          VERSION="$RELEASE_TAG"
           npm/stage.sh dist npm "$VERSION"
           mkdir -p "$RUNNER_TEMP/npm-dist"
           for package in npm/veryn npm/platforms/*; do
@@ -111,7 +235,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [smoke, first-map]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -122,12 +246,15 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-      - name: Publish archives and checksums
+          pattern: veryn-*
+      - name: Create a draft prerelease with archives and checksums
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "$RELEASE_TAG" ]] || exit 1
           files=()
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
             archive="veryn-$GITHUB_REF_NAME-$target.tar.gz"
@@ -135,4 +262,7 @@ jobs:
             (cd "$dir" && sha256sum -c "$archive.sha256")
             files+=("$dir/$archive" "$dir/$archive.sha256")
           done
-          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "$GITHUB_REF_NAME" --notes-file docs/release-notes.md "${files[@]}"
+          python3 -I scripts/pin-installer.py "$RELEASE_TAG" dist > dist/install.sh
+          sh -n dist/install.sh
+          files+=("dist/install.sh")
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --title "$GITHUB_REF_NAME" --notes-file docs/release-notes.md "${files[@]}"

@@ -24,7 +24,7 @@ fn invoke(args: &[&str]) -> Output {
 #[test]
 fn usage_errors_never_write_stdout() {
     for args in [
-        &[][..],
+        &["--json", "extra"][..],
         &["analyze"],
         &["analyze", ROOT, "--format", "xml"],
         &["analyze", ROOT, "--format", "json", "--extra"],
@@ -67,7 +67,7 @@ StaticCandidate a.ts::saveOther sink=save#0 at=a.ts:5:3 need=Allowed(user#0,save
   missing: no derivation for other#0; check#0 at=a.ts:4:3 covers item#0
 Unknown(DynamicCall) a.ts::saveUnknown sink=save#0 at=a.ts:15:3 need=Allowed(user#0,save,item#0)
   taint: DynamicCall at=a.ts:14:3 reaches item#0,user#0
-coverage files=2 skipped=0 excluded_dirs=0 functions=5 complete=4 partial=1 unknown=0 unmodeled_sinks=0
+coverage files=2 skipped=0 excluded_dirs=0 functions=6 complete=5 partial=1 unknown=0 unmodeled_sinks=0
 ";
     for out in [
         invoke(&["analyze", ROOT, "--format", "summary"]),
@@ -167,7 +167,14 @@ fn inspect(bytes: &[u8], inputs_digest: &str) {
             .iter()
             .map(|f| f.key.qualified_symbol.as_str())
             .collect::<Vec<_>>(),
-        ["saveItem", "saveOther", "saveUnknown", "check", "save"]
+        [
+            "saveItem",
+            "saveOther",
+            "saveUnknown",
+            "check",
+            "load",
+            "save"
+        ]
     );
     let [proof, miss, unknown] = report.obligations.as_slice() else {
         panic!("expected three obligations")

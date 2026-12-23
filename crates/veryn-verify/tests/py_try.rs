@@ -7,7 +7,7 @@
 //! statement. Nothing is executed.
 
 use veryn_core::{
-    evidence::UnknownCause::UnsupportedConstruct,
+    evidence::UnknownCause::{UnboundResource, UnsupportedConstruct},
     id::RepoPath,
     report::Report,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
@@ -23,8 +23,19 @@ fn unsupported() -> TaskState {
     TaskState::Unknown(vec![UnsupportedConstruct])
 }
 
+/// `doc` is a parameter that goes whole to a sink with an action, so nothing says that it is the
+/// object that the action changes.
+fn unbound() -> TaskState {
+    TaskState::Unknown(vec![UnboundResource])
+}
+
 const PY_HEAD: &str = "from docflow.auth import AccessDenied, require_publisher\n\
 from docflow.store import publish\n\n\ndef entry(user, doc):\n";
+/// The same entry, and `doc` is the row that a declared loader returns for a key.
+const PY_LOADED: &str = "from docflow.auth import AccessDenied, require_publisher\n\
+from docflow.store import load_doc, publish\n\n\nasync def entry(user, key):\n    doc = await load_doc(key)\n";
+const TS_LOADED: &str = "import { AccessDenied, requirePublisher } from \"./auth\";\n\
+import { load_doc, publish } from \"./store\";\n\nexport async function entry(user, key) {\n  const doc = await load_doc(key);\n";
 const TS_HEAD: &str = "import { AccessDenied, requirePublisher } from \"./auth\";\n\
 import { publish } from \"./store\";\n\nexport function entry(user, doc) {\n";
 
@@ -55,6 +66,9 @@ to = "Allowed(p,'publish',r)"
 callee = {{ import = "{store}", name = "publish" }}
 action = "publish"
 resource = "arg:0"
+[[loader]]
+callee = {{ import = "{store}", name = "load_doc" }}
+returns_row = {{ table = "docs", key_arg = 0 }}
 "#
     )
 }
@@ -88,7 +102,10 @@ fn report(g: Grammar, text: &str) -> Report {
 
 /// The verdict of the single sink obligation `publish#0` of `entry`.
 fn sink(g: Grammar, body: &str) -> TaskState {
-    let head = if g == Python { PY_HEAD } else { TS_HEAD };
+    sink_after(g, if g == Python { PY_HEAD } else { TS_HEAD }, body)
+}
+
+fn sink_after(g: Grammar, head: &str, body: &str) -> TaskState {
     let r = report(g, &format!("{head}{body}"));
     let [f] = r.obligations.as_slice() else {
         panic!(
@@ -107,6 +124,24 @@ fn sink(g: Grammar, body: &str) -> TaskState {
 
 fn py(body: &str) -> TaskState {
     sink(Python, body)
+}
+
+/// A correct row: a proof if `doc` is loaded, and Unknown for one reason if it is a parameter.
+#[track_caller]
+fn proves(body: &str) {
+    assert_eq!(sink_after(Python, PY_LOADED, body), EUM, "{body}");
+    assert_eq!(py(body), unbound(), "{body}");
+}
+
+/// A row that can reach the sink after a failed check: a finding, and no proof if `doc` is loaded.
+#[track_caller]
+fn swallows(body: &str) {
+    assert_eq!(py(body), SC, "{body}");
+    let loaded = sink_after(Python, PY_LOADED, body);
+    assert!(
+        matches!(loaded, TaskState::Unknown(_)) || loaded == SC,
+        "{loaded:?}\n{body}"
+    );
 }
 
 const T1: &str = "    try:
@@ -186,12 +221,12 @@ fn two_handlers(name: &str, outer: Option<&str>) -> String {
 
 #[test]
 fn py_typed_handler_exit_proves() {
-    assert_eq!(py(T1), EUM);
+    proves(T1);
 }
 
 #[test]
 fn py_typed_handler_swallow_is_candidate() {
-    assert_eq!(py(T2), SC);
+    swallows(T2);
 }
 
 /// The soundness case: an exception the inner handler does not match
@@ -201,6 +236,7 @@ fn py_unmatched_exception_reaches_outer_swallow() {
     let state = py(T3);
     assert_ne!(state, EUM);
     assert_eq!(state, SC);
+    swallows(T3);
 }
 
 /// Every failure leaves the function: a matched one returns, an unmatched
@@ -208,24 +244,24 @@ fn py_unmatched_exception_reaches_outer_swallow() {
 #[test]
 fn py_wrong_type_handler_still_exits() {
     let body = T1.replace("AccessDenied", "ValueError");
-    assert_eq!(py(&body), EUM);
+    proves(&body);
 }
 
 #[test]
 fn py_bare_handlers() {
-    assert_eq!(py(T5_RETURN), EUM);
-    assert_eq!(py(T5_PASS), SC);
+    proves(T5_RETURN);
+    swallows(T5_PASS);
 }
 
 #[test]
 fn py_handler_reraises() {
-    assert_eq!(py(T6), EUM);
+    proves(T6);
 }
 
 #[test]
 fn py_sink_in_handler_or_finally() {
-    assert_eq!(py(T7_HANDLER), SC);
-    assert_eq!(py(T7_FINALLY), SC);
+    swallows(T7_HANDLER);
+    swallows(T7_FINALLY);
 }
 
 /// The else body runs only when the try body completed normally.
@@ -238,12 +274,12 @@ fn py_try_else() {
     else:
         publish(doc)
 ";
-    assert_eq!(py(body), EUM);
+    proves(body);
 }
 
 #[test]
 fn py_handler_shapes_measured() {
-    assert_eq!(py(&T1.replace("AccessDenied:", "AccessDenied as e:")), EUM);
+    proves(&T1.replace("AccessDenied:", "AccessDenied as e:"));
     // A tuple type is still visited as a value, which is refused.
     let tuple = T1.replace("AccessDenied:", "(AccessDenied, ValueError):");
     assert_eq!(py(&tuple), unsupported());
@@ -264,6 +300,7 @@ fn py_failing_handler_type_skips_later_handlers() {
         let state = py(&two_handlers(name, Some("pass")));
         assert_ne!(state, EUM, "{name}");
         assert_eq!(state, SC, "{name}");
+        swallows(&two_handlers(name, Some("pass")));
     }
 }
 
@@ -272,9 +309,9 @@ fn py_failing_handler_type_skips_later_handlers() {
 #[test]
 fn py_handler_type_failures_that_leave_the_function_prove() {
     // No outer handler: every failure leaves the function.
-    assert_eq!(py(&two_handlers("AccessDenid", None)), EUM);
+    proves(&two_handlers("AccessDenid", None));
     // The outer handler also returns.
-    assert_eq!(py(&two_handlers("AccessDenid", Some("return"))), EUM);
+    proves(&two_handlers("AccessDenid", Some("return")));
     // Two typed handlers that both return, then propagation out.
     let body = "    try:
         require_publisher(user, doc)
@@ -284,7 +321,7 @@ fn py_handler_type_failures_that_leave_the_function_prove() {
         return
     publish(doc)
 ";
-    assert_eq!(py(body), EUM);
+    proves(body);
 }
 
 /// A local handler type is still read as a value: a bound parameter
@@ -294,7 +331,7 @@ fn py_handler_type_failures_that_leave_the_function_prove() {
 /// function), but local reads keep their normal initialization checks.
 #[test]
 fn py_local_handler_types_are_values() {
-    assert_eq!(py(&T1.replace("AccessDenied:", "user:")), EUM);
+    proves(&T1.replace("AccessDenied:", "user:"));
     let later = format!("{}    kind = user\n", T1.replace("AccessDenied:", "kind:"));
     assert_eq!(py(&later), unsupported());
 }
@@ -337,9 +374,16 @@ fn py_try_rows_match_ts() {
             "  try {\n    requirePublisher(user, doc);\n  } finally {\n    publish(doc);\n  }\n}\n",
         ),
     ];
+    let mut proofs = 0;
     for (p, t) in pairs {
         assert_eq!(py(p), ts(t), "{p}");
+        // With `doc` loaded the same rows are proofs in both languages.
+        let [python, typescript] = [(Python, PY_LOADED, p), (Typescript, TS_LOADED, t)]
+            .map(|(g, head, body)| sink_after(g, head, body) == EUM);
+        assert_eq!(python, typescript, "{p}");
+        proofs += usize::from(python);
     }
+    assert_eq!(proofs, 3);
     let t3 = "  try {\n    try {\n      requirePublisher(user, doc);\n    } catch (e) {\n      if (e instanceof AccessDenied) return;\n      throw e;\n    }\n  } catch (e) {}\n  publish(doc);\n}\n";
     assert_eq!(ts(t3), unsupported());
 }

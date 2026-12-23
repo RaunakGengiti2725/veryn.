@@ -30,9 +30,9 @@ to = "Allowed(p, 'update', r)"
 from = "WorkspaceAdmin(p, r)"
 to = "Allowed(p, 'update', r)"
 
-[[non_guard]]
+[[loader]]
 callee = { import = "./db", name = "loadWorkspace" }
-pure = true
+returns_row = { table = "workspaces", key_arg = 0 }
 
 [[sink]]                                  # explicit form: no SQL
 callee = { import = "./db", name = "saveWorkspace" }

@@ -55,7 +55,7 @@ pub(super) fn observe(corpus: &Corpus, bound: &[Bindings], ids: &[&str]) -> Vec<
 /// The policy for one entry under one shared model, or `None` for a model
 /// this adapter does not know.
 pub(super) fn policy(file: &str, case: &Case) -> Option<String> {
-    policy::text(&policy::TYPESCRIPT, file, &case.entry, &case.policy)
+    policy::text(&policy::TYPESCRIPT, file, &case.entry, &case.policy, true)
 }
 
 /// The case's reviewed source text.

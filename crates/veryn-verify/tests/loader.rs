@@ -43,7 +43,7 @@ const MISS: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
 fn source(body: &str) -> String {
     format!(
         "import {{admin,equal}} from './auth';
-         import {{fetch,fetch as get,db,save}} from './db';
+         import {{fetch,fetch as get,db,save,query}} from './db';
          import {{fetch as wrong}} from './other';
          export async function run(u,id,other,flag,xs) {{\n{body}\n}}"
     )
@@ -68,7 +68,48 @@ fn spread_unbound() -> TaskState {
     ])
 }
 
-fn check(rules: &str, body: &str, state: TaskState) -> Finding {
+/// What sets a policy apart from [`RULES`], for the tables of moved rows.
+fn variant(rules: &str) -> String {
+    let equal = rules.split("[[predicate]]\nname=\"Equal\"\n").nth(1);
+    let marks = [
+        ("context]\nsql_arg", "context on the table"),
+        ("context]\narity", "context on the loader"),
+        ("resource = \"arg:0.id\"", "field"),
+        ("key_arg=1", "second argument"),
+    ];
+    let plain = rules
+        .replace("context=[\"region\"]", "context]")
+        .replace("context=[\"tenant\"]", "context]");
+    let mut found: Vec<String> = marks
+        .iter()
+        .filter(|(text, _)| plain.contains(text))
+        .map(|(_, name)| (*name).to_owned())
+        .collect();
+    // How often the table `t` is declared, and with which key.
+    let tables = rules.matches("[sink.tables.t]\nkey = \"id\"").count();
+    let slug = rules.contains("[sink.tables.t]\nkey = \"slug\"");
+    if tables == 0 || slug {
+        found.push("no single key".to_owned());
+    }
+    found.extend(equal.map(|text| format!("Equal {}", text.trim().replace('\n', " "))));
+    found.join(", ")
+}
+
+/// The same program, but the key of the saved row goes to a write of the table `t`.
+fn keyed(rules: &str, body: &str) -> String {
+    let field = rules.contains("resource = \"arg:0.id\"");
+    let mut text = String::new();
+    let mut rest = body;
+    while let Some((before, after)) = rest.split_once("save(") {
+        let (key, behind) = after.split_once(')').unwrap();
+        let part = if field { ".id" } else { "" };
+        text += &format!("{before}query('UPDATE t SET x = ? WHERE id = ?',[1,{key}{part}])");
+        rest = behind;
+    }
+    text + rest
+}
+
+fn analyze(rules: &str, body: &str) -> Finding {
     let snapshot = Snapshot::new(
         [(
             RepoPath::new("a.ts").unwrap(),
@@ -81,7 +122,183 @@ fn check(rules: &str, body: &str, state: TaskState) -> Finding {
     );
     let mut report = cold::analyze(&snapshot).unwrap();
     assert_eq!(report.obligations.len(), 1, "{body}");
-    let f = report.obligations.pop().unwrap();
+    report.obligations.pop().unwrap()
+}
+
+/// Correct rows that lose their proof, with the variant of the policy and their exact causes. The
+/// last list is the answer of the same program that gives the key to a write of the table `t`
+/// instead of `save`: no cause means that this form is a proof.
+///
+/// `UnboundResource`: `save` names an action and gets a value that is no loaded row, so nothing
+/// says that it is the object that the action changes. With the key: the column that is read is
+/// not the key, or the row was changed before its check. `MayMutation`: a load, an `await` or a
+/// write stands between the check, or the check of the key, and the sink. `ContextUnsupported`:
+/// the table has a context, or an earlier write may be one of the checked row.
+#[rustfmt::skip]
+const LOST: &[(&str, &str, &[Cause], &[Cause])] = &[
+    ("", "admin(u,id); await fetch(id); save(id)", &[Cause::MayMutation], &[Cause::MayMutation]),
+    ("", "const a=await fetch();a.id=other; admin(u,a.id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const a=await fetch();admin(u,a.name); save(a.name)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const a=await fetch(id); admin(u,a.id); save(id)", &[Cause::MayMutation], &[]),
+    ("", "const a=await fetch(id);a.id=other; admin(u,a.id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const a=await fetch(id);admin(u,a.name); save(a.name)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const o={}; const p=fetch(id); o.owner=1; const a=await p; admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const orig=id; const p=get(id); const copy=p; id=other; const a=await copy; admin(u,orig); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const p=fetch(); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const p=fetch(); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(); const a=await p;a.id=other; const saved=a.id; a.id=id; admin(u,saved); save(saved)", &[Cause::UnboundResource], &[]),
+    ("", "const p=fetch(id); await other; const a=await p;if(flag) admin(u,id); else admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const p=fetch(id); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const p=fetch(id); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p; if(flag) a.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p; if(flag) a.id=other; else a.name=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p; if(flag){} else a.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p; let q=p; if(flag) q=fetch(other); const b=await q; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p;a.id=other; const saved=a.id; a.id=id; admin(u,saved); save(saved)", &[Cause::UnboundResource], &[]),
+    ("", "const p=fetch(id); const a=await p;a.name=1; const b=await p; admin(u,id); save(b.id)", &[Cause::MayMutation], &[Cause::MayMutation]),
+    ("", "const p=fetch(id); const a=await p;const b=await fetch(id); b.id=other; admin(u,id); save(a.id)", &[Cause::MayMutation], &[Cause::MayMutation]),
+    ("", "const p=fetch(id); const a=await p;const b=await p; admin(u,id); save(b.id)", &[Cause::MayMutation], &[Cause::MayMutation]),
+    ("", "const p=fetch(id); const a=await p;const saved=a.id; a.id=other; admin(u,saved); save(saved)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p;let q; if(flag) q=fetch(id); else q=fetch(other);\n            const b=await q; const key=a.id; admin(u,key); b.id=other; save(key)", &[Cause::MayMutation], &[Cause::MayMutation]),
+    ("", "const p=fetch(id); const a=await p;let q; if(flag) q=fetch(id); else q=fetch(other);\n            const b=await q; const key=b.id; admin(u,key); a.id=other; save(key)", &[Cause::MayMutation], &[Cause::MayMutation]),
+    ("", "const p=fetch(id); let q=p; if(flag) q=fetch(other);\n            await q; const a=await p; admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const p=fetch(id); let q=p; if(flag) q=fetch(other);\n            const prev=await q; const a=await p; admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("", "const row=await db.fetch(id); admin(u,id); save(row.id)", &[Cause::UnboundResource], &[]),
+    ("", "const row=await fetch(id); admin(u,id); save(row.id)", &[Cause::UnboundResource], &[]),
+    ("", "const row=await get(id,other,flag,xs); admin(u,id); save(row.id)", &[Cause::UnboundResource], &[]),
+    ("", "equal(other,u); save(other)", &[Cause::UnboundResource], &[]),
+    ("", "let row; if(flag) row=await fetch(id); else row=await fetch(other);\n        admin(u,row.id); save(row.id)", &[Cause::UnboundResource], &[]),
+    ("Equal invalidated_by=[\"await\"]", "const p=fetch(id); await other; const a=await p;admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("Equal invalidated_by=[\"await\"]", "const p=fetch(id); let q=p; if(flag) q=fetch(other);\n            await fetch(other); const a=await p; admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("Equal invalidated_by=[\"await\"]", "const p=fetch(id); let q=p; if(flag) q=fetch(other);\n            const prev=await fetch(other); const a=await p; admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("Equal invalidated_by=[\"field_write:name\"]", "const p=fetch(id); const a=await p;const saved=a.id; a.id=other; admin(u,id); save(saved)", &[Cause::MayMutation], &[Cause::MayMutation]),
+    ("Equal invalidated_by=[]", "const p=fetch(id); const a=await p;const saved=a.id; a.id=other; admin(u,id); save(saved)", &[Cause::MayMutation], &[Cause::MayMutation]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const a=await fetch(1);admin(u,a.name); save(a.name)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const a=await fetch(1);admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const a=await fetch(1,...xs);admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const a=await fetch(id);admin(u,a.name); save(a.name)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const a=await fetch(id);admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const unused=await fetch(); admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const unused=await fetch(...xs); admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("context on the loader", "const a=await fetch(); let row; if(flag) row=other; else row=xs; admin(u,row.id); save(row.id)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("context on the loader", "const a=await fetch(1);admin(u,a.name); save(a.name)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("context on the loader", "const a=await fetch(1);admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("context on the loader", "const a=await fetch(1,...xs);admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("context on the loader", "const unused=await fetch(); admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("context on the loader", "const unused=await fetch(...xs); admin(u,other); save(other)", &[Cause::UnboundResource], &[]),
+    ("context on the loader", "let row; if(flag) row=await fetch(); else row=await fetch();\n        admin(u,row.name); save(row.name)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("context on the loader", "let row; if(flag) row=await fetch(1); else row=await fetch(2);\n        admin(u,row.name); save(row.name)", &[Cause::UnboundResource], &[Cause::UnboundResource]),
+    ("context on the table", "const a=await fetch(1);admin(u,a.name); save(a.name)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const a=await fetch(1);admin(u,other); save(other)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const a=await fetch(1,...xs);admin(u,other); save(other)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const a=await fetch(id); admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+    ("context on the table", "const a=await fetch(id);admin(u,a.name); save(a.name)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const a=await fetch(id);admin(u,other); save(other)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(); const a=await p;a.id=other; const saved=a.id; a.id=id; admin(u,saved); save(saved)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(id); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(id); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(id); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(id); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const p=fetch(id); const a=await p;a.id=other; const saved=a.id; a.id=id; admin(u,saved); save(saved)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const unused=await fetch(); admin(u,other); save(other)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table", "const unused=await fetch(...xs); admin(u,other); save(other)", &[Cause::UnboundResource], &[Cause::ContextUnsupported]),
+    ("context on the table, field", "const p=fetch(); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::ContextUnsupported]),
+    ("context on the table, field", "const p=fetch(); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::ContextUnsupported]),
+    ("context on the table, field", "const p=fetch(); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::ContextUnsupported]),
+    ("context on the table, field", "const p=fetch(); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::ContextUnsupported]),
+    ("context on the table, field", "const p=fetch(id); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::ContextUnsupported]),
+    ("context on the table, field", "const p=fetch(id); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::ContextUnsupported]),
+    ("context on the table, field", "const p=fetch(id); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::ContextUnsupported]),
+    ("context on the table, field", "const p=fetch(id); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::ContextUnsupported]),
+    ("field", "const a=await fetch();a.id=other; admin(u,a.id); save(a)", &[Cause::MayMutation], &[]),
+    ("field", "const a=await fetch(id);a.id=other; admin(u,a.id); save(a)", &[Cause::MayMutation], &[]),
+    ("field", "const p=fetch(); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[]),
+    ("field", "const p=fetch(); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(id); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(id); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[]),
+    ("field", "const p=fetch(id); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(id); const a=await p; if(flag) a.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(id); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(id); const a=await p; if(flag) a.id=other; else a.name=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(id); const a=await p; if(flag){} else a.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("field", "const p=fetch(id); const a=await p; let q=p; if(flag) q=fetch(other); const b=await q; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation], &[Cause::UnboundResource]),
+    ("second argument", "admin(u,id); save(id); const a=await fetch(...xs,id);", &[Cause::UnboundResource], &[]),
+    ("second argument", "admin(u,id); save(id); const a=await fetch(other);", &[Cause::UnboundResource], &[]),
+    ("second argument", "admin(u,id); save(id); const a=await fetch(other,...xs);", &[Cause::UnboundResource], &[]),
+    ("second argument", "admin(u,id); save(id); const a=await fetch(other,...xs,id);", &[Cause::UnboundResource], &[]),
+    ("second argument", "const a=await fetch(other);admin(u,id); save(id)", &[Cause::UnboundResource], &[]),
+    ("second argument", "const a=await fetch(other,id); admin(u,id); save(a.id)", &[Cause::UnboundResource], &[]),
+];
+
+/// Rows that were Unknown already and have other causes now.
+#[rustfmt::skip]
+const MOVED: &[(&str, &str, &[Cause])] = &[
+    ("", "const a=await fetch(...xs,id);a.id=other; admin(u,a.id); save(a.id)", &[Cause::MayMutation]),
+    ("", "const a=await fetch(...xs,id);admin(u,a); save(a)", &[Cause::UnboundResource]),
+    ("", "const a=await fetch(...xs,id);admin(u,a.name); save(a.name)", &[Cause::MayMutation]),
+    ("", "const a=await fetch(id,...xs);a.id=other; admin(u,a.id); save(a.id)", &[Cause::MayMutation]),
+    ("", "const a=await fetch(id,...xs);admin(u,a); save(a)", &[Cause::UnboundResource]),
+    ("", "const a=await fetch(id,...xs);admin(u,a.id); save(a.id)", &[Cause::MayMutation]),
+    ("", "const a=await fetch(id,...xs);admin(u,a.name); save(a.name)", &[Cause::MayMutation]),
+    ("", "const p=fetch(...xs,id); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a.id)", &[Cause::MayMutation]),
+    ("", "const p=fetch(...xs,id); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a.id)", &[Cause::MayMutation]),
+    ("", "const p=fetch(...xs,id); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a.id)", &[Cause::MayMutation]),
+    ("", "const p=fetch(...xs,id); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a.id)", &[Cause::MayMutation]),
+    ("", "const p=fetch(...xs,id); const a=await p;a.id=other; const saved=a.id; a.id=id; admin(u,saved); save(saved)", &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p; let b=a; if(flag) b=other; b.id=id; admin(u,a.id);save(a.id)", &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p; let b=other; if(flag) b=a; b.id=other; admin(u,a.id);save(a.id)", &[Cause::UnboundResource]),
+    ("", "const p=fetch(id); const a=await p;a.id=other;const b=await p;admin(u,b.id); save(b.id);", &[Cause::UnboundResource]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const a=await fetch(1,...xs);admin(u,a.name); save(a.name)", &[Cause::MayMutation]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const a=await fetch(id,...xs);admin(u,a.name); save(a.name)", &[Cause::MayMutation]),
+    ("Equal invalidated_by=[] context=[\"region\"]", "const a=await fetch(id,...xs);admin(u,other); save(other)", &[Cause::UnboundResource]),
+    ("context on the loader", "const a=await fetch(1,...xs);admin(u,a.name); save(a.name)", &[Cause::MayMutation]),
+    ("context on the loader", "const a=await fetch(id,...xs);admin(u,a.name); save(a.name)", &[Cause::MayMutation]),
+    ("context on the loader", "const a=await fetch(id,...xs);admin(u,other); save(other)", &[Cause::UnboundResource]),
+    ("context on the table", "const a=await fetch(1,...xs);admin(u,a.name); save(a.name)", &[Cause::MayMutation]),
+    ("context on the table", "const a=await fetch(id,...xs);admin(u,a.name); save(a.name)", &[Cause::MayMutation]),
+    ("context on the table", "const a=await fetch(id,...xs);admin(u,other); save(other)", &[Cause::UnboundResource]),
+    ("field", "const a=await fetch(...xs,id);a.id=other; admin(u,a.id); save(a)", &[Cause::MayMutation]),
+    ("field", "const a=await fetch(id,...xs);a.id=other; admin(u,a.id); save(a)", &[Cause::MayMutation]),
+    ("field", "const a=await fetch(id,...xs);admin(u,a.id); save(a)", &[Cause::MayMutation]),
+    ("field", "const p=fetch(...xs,id); const a=await p; a.id=other; if(flag) a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation]),
+    ("field", "const p=fetch(...xs,id); const a=await p; const b=a; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation]),
+    ("field", "const p=fetch(...xs,id); const a=await p; const b=await p; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation]),
+    ("field", "const p=fetch(...xs,id); const a=await p; if(flag) a.id=other; else a.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation]),
+    ("field", "const p=fetch(id); const a=await p; let b=a; if(flag) b=other; b.id=id; admin(u,a.id);save(a)", &[Cause::MayMutation]),
+    ("field", "const p=fetch(id); const a=await p; let b=other; if(flag) b=a; b.id=other; admin(u,a.id);save(a)", &[Cause::MayMutation]),
+    ("second argument", "const a=await fetch(...xs,id);admin(u,id); save(id)", &[Cause::UnboundResource]),
+    ("second argument", "const a=await fetch(other,...xs);admin(u,id); save(id)", &[Cause::UnboundResource]),
+    ("second argument", "const a=await fetch(other,...xs,id);admin(u,id); save(id)", &[Cause::UnboundResource]),
+];
+
+/// `state` is what the check and the loader say about the row. A row of [`LOST`] or [`MOVED`] is
+/// Unknown for the causes that are listed there, so a row that moves in any direction fails.
+fn check(rules: &str, body: &str, state: TaskState) -> Finding {
+    let f = analyze(rules, body);
+    let name = variant(rules);
+    let lost = LOST.iter().find(|row| (row.0, row.1) == (&name, body));
+    let moved = MOVED.iter().find(|row| (row.0, row.1) == (&name, body));
+    let causes = lost.map(|row| row.2).or(moved.map(|row| row.2));
+    assert_eq!(lost.is_some(), causes.is_some() && state == PROOF, "{body}");
+    if let Some((.., with_key)) = lost {
+        let with_key = match with_key {
+            [] => PROOF,
+            causes => TaskState::Unknown(causes.to_vec()),
+        };
+        let text = keyed(rules, body);
+        assert_eq!(analyze(rules, &text).task.state, with_key, "{text}");
+    }
+    let state = causes.map_or(state, |causes| TaskState::Unknown(causes.to_vec()));
     assert_eq!(f.task.state, state, "{body}");
     let evidence = f.task.ledger.evidence_log().next().unwrap().body();
     assert_eq!(evidence.path_witness.is_some(), state == MISS, "{body}");
@@ -90,6 +307,18 @@ fn check(rules: &str, body: &str, state: TaskState) -> Finding {
         assert_eq!(evidence.unknown_causes, causes.into_iter().collect());
     }
     f
+}
+
+/// The tables hold no row twice. Each row that they name is a row of the tests below.
+#[test]
+fn moved_rows_are_listed_once() {
+    let lost = LOST.iter().map(|row| (row.0, row.1));
+    let moved = MOVED.iter().map(|row| (row.0, row.1));
+    let rows: std::collections::BTreeSet<_> = lost.chain(moved).collect();
+    assert_eq!((LOST.len(), MOVED.len()), (102, 36));
+    assert_eq!(rows.len(), LOST.len() + MOVED.len());
+    let proofs = LOST.iter().filter(|row| row.3.is_empty()).count();
+    assert_eq!(proofs, 40);
 }
 
 #[test]
@@ -105,9 +334,16 @@ fn loader_exact_call_original_argument_and_fulfilled_projection() {
             RULES.to_owned()
         };
         let body = format!("const row={expr}; admin(u,id); save(row.id)");
-        let f = check(&policy, &body, PROOF);
-        assert!(f.task.requirement.candidates.contains("id#0"));
-        assert_eq!(f.task.requirement.candidates.len(), 2);
+        check(&policy, &body, PROOF);
+        let f = check(&policy, &keyed(&policy, &body), PROOF);
+        // The key of the call. The row and its key are named too, but not for the call that
+        // gives the loader other values of the caller.
+        let named: &[&str] = if expr.contains("other") {
+            &["id#0"]
+        } else {
+            &["id#0", "row#0", "row#0.id@0"]
+        };
+        assert!(f.task.requirement.candidates.iter().eq(named), "{expr}");
         check(
             &policy.replace("resource = \"arg:0\"", "resource = \"arg:0.id\""),
             &body.replace("save(row.id)", "save(row)"),
@@ -176,6 +412,15 @@ fn loader_repeated_await_cannot_restore_changed_key_or_guard() {
         "const b=await p; admin(u,id); save(b.id)",
         "a.name=1; const b=await p; admin(u,id); save(b.id)",
         "const b=await fetch(id); b.id=other; admin(u,id); save(a.id)",
+    ] {
+        check(RULES, &format!("{prefix}{suffix}"), PROOF);
+    }
+    // The same loads, and nothing stands between the check of the key and the sink.
+    for suffix in [
+        "const b=await p; admin(u,b.id); save(b.id)",
+        "const b=await p; admin(u,b.id); save(b.id); a.id=other",
+        "const b=await p; admin(u,id); query('UPDATE t SET x = ? WHERE id = ?',[1,id])",
+        "const saved=a.id; admin(u,saved); save(saved); a.id=other",
     ] {
         check(RULES, &format!("{prefix}{suffix}"), PROOF);
     }
@@ -544,7 +789,12 @@ fn loader_key_object_mutations_and_saved_values_follow_the_selected_promise() {
                 .iter()
                 .any(|s| s.note == "branch true")
         );
-        check(RULES, &body.replace("q=p;", "q=fetch(id);"), PROOF);
+        let apart = body.replace("q=p;", "q=fetch(id);");
+        check(RULES, &apart, PROOF);
+        // The same write behind the sink costs nothing.
+        let write = format!("{written}.id=other; ");
+        let behind = format!("{}; {write}", apart.replace(&write, ""));
+        check(RULES, &keyed(RULES, &behind), PROOF);
     }
     // MAYBE-CHANGED: storing `other` gives it away, and the second await may then
     // change the key, so this should be Unknown.
@@ -572,6 +822,9 @@ fn loader_diagnostics_select_the_row_at_a_join() {
     let conditional = RULES.replace("arity =", "context=[\"region\"]\narity =");
     let body = "const a=await fetch(); let row; if(flag) row=other; else row=xs; admin(u,row.id); save(row.id)";
     check(&conditional, body, PROOF);
+    let by_key =
+        "const a=await fetch(); let key; if(flag) key=other; else key=xs; admin(u,key); save(key)";
+    check(&conditional, &keyed(&conditional, by_key), PROOF);
     let affected = body.replace("row=other", "row=a");
     check(
         &conditional,

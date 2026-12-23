@@ -1,7 +1,7 @@
 import { requireWorkspaceAdmin } from "./auth";
 import { db } from "./db";
 
-export async function updateWorkspace(user, ws, name) {
-  await requireWorkspaceAdmin(user, ws);
-  await db.query("UPDATE workspaces SET name = $1 WHERE id = $2", [name, ws.id]);
+export async function updateWorkspace(user, id, name) {
+  await requireWorkspaceAdmin(user, id);
+  await db.query("UPDATE workspaces SET name = $1 WHERE id = $2", [name, id]);
 }

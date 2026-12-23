@@ -2,19 +2,19 @@
   "schema": "veryn.analysis/0",
   "analyzer": {
     "name": "veryn-cold",
-    "version": "0.0.0",
+    "version": "1.0.0-preview.1",
     "ir_version": 2,
     "deps": {
       "oxc": "0.162.0"
     }
   },
   "inputs": {
-    "snapshot": "b3:ec2021013f1bf6248f263bb2f9707fa92a610a658c2058b6d941b4df3b3bc280",
+    "snapshot": "b3:ca214f42c3ec4e424f50673774642791c967cdfb31dce5076ffa90ac4802b451",
     "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
-    "policy_version": "b3:19672b79fcd5722410040f250169358ee4ef91890ca0579879f7276969886f8b",
+    "policy_version": "b3:ec772fb5ff1d51ffd28291438270de8f8313846beb0202cc99611bb0bf6a5ec5",
     "rule_versions": [
       "perm-dataflow/0"
     ],
@@ -56,18 +56,18 @@
         "kind": "sink",
         "callee_hint": "saveWorkspace",
         "ordinal": 0,
-        "at": "src/workspace.ts:9:13"
+        "at": "src/workspace.ts:10:13"
       },
       "state": {
         "Resolved": "StaticCandidate"
       },
       "evidence": [
         {
-          "id": "b3:4b3d3344239cdd9a37999680d774a8b29d7ea52f9e83d055861e2c9eac05973b",
+          "id": "b3:3973184a7d5b807693c6ab61fe8f03ead337be5c3dde26b53e07aef551418ea5",
           "obligation": "b3:b33ebcd5cbf679dbf540f716dc9dfa7015213712bd2a9921bb2f231d652ef4cd",
           "class": "StaticCandidate",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:048556ad21d9c643de13e2b7341f74ebc7dc16dd22b0d27cf40c874ae1a11be0",
+          "inputs_digest": "b3:1e7fae55ea91bbf3987f8743f89a12b6c378446e010cf2343e5bdb7a23863997",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,
@@ -78,11 +78,11 @@
           "path_witness": {
             "steps": [
               {
-                "at": "src/workspace.ts:6:10",
+                "at": "src/workspace.ts:7:10",
                 "note": "branch true"
               },
               {
-                "at": "src/workspace.ts:9:13",
+                "at": "src/workspace.ts:10:13",
                 "note": "no derivation for ws#0"
               }
             ]
@@ -99,6 +99,14 @@
       "key": {
         "repo_path": "src/auth.ts",
         "qualified_symbol": "requireWorkspaceAdmin",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/db.ts",
+        "qualified_symbol": "loadWorkspace",
         "disambiguator": 0
       },
       "coverage": "Complete"
@@ -140,7 +148,7 @@
         "qualified_symbol": "updateWorkspace",
         "disambiguator": 0
       },
-      "at": "src/workspace.ts:6:10"
+      "at": "src/workspace.ts:7:10"
     },
     {
       "path": "src/workspace.ts",
@@ -150,7 +158,7 @@
         "qualified_symbol": "updateWorkspace",
         "disambiguator": 0
       },
-      "at": "src/workspace.ts:8:10"
+      "at": "src/workspace.ts:9:10"
     }
   ]
 }

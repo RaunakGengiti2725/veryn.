@@ -158,6 +158,34 @@ impl<'a> CallModel<'a> {
             if self.summaries.is_some_and(|summaries| summaries.starts_at_call(key)))
     }
 
+    /// Whether the policy names the callee as a loader, also one that the policy of this
+    /// language does not bind, or as a SQL sink.
+    pub(crate) fn is_load(&self, policy: &Policy, callee: &Callee) -> bool {
+        match self.classify(callee) {
+            CallClass::Loader(_) | CallClass::Sink(_) => true,
+            CallClass::Opaque => policy.row_table(callee).is_some(),
+            _ => false,
+        }
+    }
+
+    /// See [`Summaries::loads`]. Without summaries nothing is known about a helper.
+    pub(super) fn loads(&self, helper: &SemanticKey) -> bool {
+        self.summaries.is_none_or(|known| known.loads(helper))
+    }
+
+    /// See [`Summaries::gives_load`].
+    pub(super) fn gives_load(&self, helper: &SemanticKey) -> bool {
+        self.summaries.is_none_or(|known| known.gives_load(helper))
+    }
+
+    /// See [`Summaries::returns_load`]. A policy rule for the name wins, as in `classify`.
+    pub(super) fn returns_load(&self, callee: &Callee) -> Option<&'a BTreeSet<String>> {
+        match (callee, self.classify(callee)) {
+            (Callee::Local(key), CallClass::Summary(_)) => self.summaries?.returns_load(key),
+            _ => None,
+        }
+    }
+
     pub fn classify(&self, callee: &Callee) -> CallClass<'a> {
         self.rules.get(callee).copied().unwrap_or(CallClass::Opaque)
     }
@@ -296,6 +324,16 @@ impl vn::CallModel for CallModel<'_> {
     fn raises_nothing(&self, helper: &SemanticKey) -> bool {
         self.summaries
             .is_some_and(|summaries| summaries.raises_nothing(helper))
+    }
+
+    fn strictly_quiet(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.strictly_quiet(helper))
+    }
+
+    fn safe_in_handler(&self, helper: &SemanticKey) -> bool {
+        self.summaries
+            .is_some_and(|summaries| summaries.safe_in_handler(helper))
     }
 
     fn gives_extra(&self, helper: &SemanticKey) -> bool {
@@ -770,14 +808,27 @@ impl Transfer<'_> {
     /// substitutions, has no text the analysis can read. Such a call carries
     /// two distinct markers, so like two different literals it withholds the
     /// permission for every action, even one the text might name.
+    ///
+    /// Every other unbound argument of such a guard that is no string constant
+    /// withholds in the same way: a variable, a parameter, a call result, a
+    /// number or any object, also if the policy derives one action only. A call
+    /// without an unbound argument names no action and is not affected.
+    ///
+    /// An argument of which the policy binds a field is unbound too, also if it
+    /// binds the whole argument as well: another field of the same object may
+    /// name the action.
     fn carried(&self, guard: &Guard, at: InstrRef, args: &[Operand]) -> BTreeSet<String> {
-        let bound: BTreeSet<u32> = guard
-            .establishes
-            .args
+        let roles = &guard.establishes.args;
+        let by_field = |at: u32| {
+            roles
+                .iter()
+                .any(|role| matches!(role, ArgRole::Arg { index, field: Some(_) } if *index == at))
+        };
+        let bound: BTreeSet<u32> = roles
             .iter()
             .filter_map(|role| match role {
-                ArgRole::Arg { index, .. } => Some(*index),
-                ArgRole::Ret => None,
+                ArgRole::Arg { index, .. } if !by_field(*index) => Some(*index),
+                _ => None,
             })
             .collect();
         let resource = self.closure.binds_resource(guard);
@@ -789,6 +840,7 @@ impl Transfer<'_> {
         {
             match self.carried_value(Point::Instr(at), operand) {
                 Carried::Text(text) => texts.push(text),
+                _ if resource => unmodeled = true,
                 Carried::Expression => unmodeled = true,
                 Carried::Object(object) => {
                     for (text, expression) in self.object_texts(object) {

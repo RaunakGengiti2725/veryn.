@@ -20,6 +20,7 @@ mod python;
 mod rust;
 mod script;
 mod symbols;
+mod workspace;
 
 use crate::{
     frontend,
@@ -230,14 +231,16 @@ veryn_core::canonical_unit_enum!(HunksState {
     NotShown => "not_shown",
 });
 
-/// Whether imports of the language of a file are read. This describes the language, not
-/// the result: an importer can still be skipped, unparsed or listed in `unknown`, so
-/// "no importers found" has to stand beside the counts of those gaps.
+/// Whether imports of the language of a file are read. Apart from a changed `__init__.py`,
+/// this describes the language, not the result: an importer can still be skipped, unparsed
+/// or listed in `unknown`, so "no importers found" has to stand beside the counts of those
+/// gaps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportersState {
     /// Imports of this language are read. Those in `unknown` can still lead here.
     Read,
-    /// Imports are read, but files of this language can also use each other without one.
+    /// Imports are read, but a file can also be used without one that leads to it: files of
+    /// one Go package, and a changed `__init__.py`, which Python runs before its package.
     Partial,
     /// No importer listed does not mean that there is none.
     NotDetermined,
@@ -497,6 +500,18 @@ fn importers_state(path: &str) -> ImportersState {
         Some(i) if READERS[i].implicit() => ImportersState::Partial,
         Some(_) => ImportersState::Read,
         None => ImportersState::NotDetermined,
+    }
+}
+
+/// The state of a changed file. `from . import b` and `from .b import x` run the
+/// `__init__.py` of the package first, but have no edge to it and are not in `unknown`.
+fn changed_importers_state(path: &str, old_path: Option<&str>) -> ImportersState {
+    let initializer = |path: &str| path.rsplit('/').next() == Some("__init__.py");
+    match importers_state(path) {
+        ImportersState::Read if initializer(path) || old_path.is_some_and(initializer) => {
+            ImportersState::Partial
+        }
+        state => state,
     }
 }
 
@@ -902,7 +917,7 @@ pub fn build_until(base: &Tree, head: &Tree, deadline: Option<Instant>) -> Graph
             hunks: detail.hunks,
             hunks_state: detail.hunks_state,
             id: (**path).to_owned(),
-            importers_state: importers_state(path),
+            importers_state: changed_importers_state(path, change.old_path),
             language: analyzed(path).map(Grammar::id),
             old_path: change.old_path.map(str::to_owned),
             path: (**path).to_owned(),

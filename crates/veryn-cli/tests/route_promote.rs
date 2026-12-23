@@ -346,7 +346,7 @@ fn route_promote_native_policy_fails_closed_py() {
     );
 }
 
-const README_DEEP: &str = "- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row from a declared loader is not linked to the key that it was loaded with, so a check of the row does not cover a write by that key. Those obligations stay Unknown.";
+const README_DEEP: &str = "- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row from a declared loader is not linked to the key that it was loaded with, so a check of the row does not cover a write by that key. Those obligations stay Unknown. In all four languages, a check before a loop does not cover a write inside the loop, so that write is Unknown too.";
 
 /// Code and prose move together: the promoted list, the README limits line
 /// and the limits page name the same deep-analysis languages.

@@ -2,19 +2,19 @@
   "schema": "veryn.analysis/0",
   "analyzer": {
     "name": "veryn-cold",
-    "version": "0.0.0",
+    "version": "1.0.0-preview.1",
     "ir_version": 2,
     "deps": {
       "oxc": "0.162.0"
     }
   },
   "inputs": {
-    "snapshot": "b3:9ae2ba15ad113570991c49656d7bb8431264b837a808efd98488ca1476f84612",
+    "snapshot": "b3:1ebf8cae3e2599a45082c973de5f78ff850c83372681fe571929f2337db30649",
     "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
-    "policy_version": "b3:7f81d2c640c6fceaa67a310f7547834850c8f4c1b83cc48634311a282227558f",
+    "policy_version": "b3:f172474aa3c9d415de8601b32be8b62dcdf846305d280d5f7413316c2e4fce99",
     "rule_versions": [
       "perm-dataflow/0"
     ],
@@ -45,7 +45,8 @@
         "resource": "ws#0.id@0",
         "candidates": [
           "ws#0",
-          "ws#0.id@0"
+          "ws#0.id@0",
+          "wsId#0"
         ]
       },
       "slice_root": {
@@ -57,18 +58,18 @@
         "kind": "sink",
         "callee_hint": "query",
         "ordinal": 0,
-        "at": "src/workspace.ts:5:9"
+        "at": "src/workspace.ts:6:9"
       },
       "state": {
         "Resolved": "EstablishedUnderModel"
       },
       "evidence": [
         {
-          "id": "b3:8df40dcf7f0a2b65a6bbd7545eb55933006474625f72011e0950a944884206fd",
+          "id": "b3:447fe7a1db451157f56575c429551bcd01ce60ecd13f4b5adbd7d29231b03a25",
           "obligation": "b3:272884bc6eb0701f2f730078e8b73c8b6639506ff3d8b86285a64e67cbfa6a0f",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:b222a0beb066bbb4cca8167abb5e021dea55df038a16b5a21a8e7ac32f0944e0",
+          "inputs_digest": "b3:743f86940605ed53f2be7460a7dc923f25efb8b45aa368fdf382e1577d1f188a",
           "assumptions": [
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",
@@ -84,7 +85,7 @@
           "coverage": "Complete",
           "fact_origins": [
             {
-              "at": "src/workspace.ts:4:9",
+              "at": "src/workspace.ts:5:9",
               "site": {
                 "function": {
                   "repo_path": "src/workspace.ts",

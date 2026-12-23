@@ -38,12 +38,32 @@ const CONTROLS: &[Row] = &[
         ),
     Row::new("C4", SQLITE, Proof)
         .ts(
-            "admin(u, wsId);\nws = await fetch(wsId);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
+            "ws = await fetch(wsId);\nadmin(u, wsId);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
             "8:3 Proof",
         )
         .py(
-            "admin(u, wsId)\nws = await fetch(wsId)\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
+            "ws = await fetch(wsId)\nadmin(u, wsId)\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
             "8:5 Proof",
+        ),
+    // The price: the load is a call between the check and the write.
+    Row::new("C4-check-first", SQLITE, Pinned)
+        .ts(
+            "admin(u, wsId);\nws = await fetch(wsId);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
+            "8:3 Unknown{MayMutation}",
+        )
+        .py(
+            "admin(u, wsId)\nws = await fetch(wsId)\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
+            "8:5 Unknown{MayMutation}",
+        ),
+    // The check is about another key than the load.
+    Row::new("C4-other", SQLITE, Never)
+        .ts(
+            "ws = await fetch(otherId);\nadmin(u, wsId);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
+            "8:3 StaticCandidate",
+        )
+        .py(
+            "ws = await fetch(otherId)\nadmin(u, wsId)\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
+            "8:5 StaticCandidate",
         ),
     // C5: Python sqlite through an imported function, tuple and list params.
     // Its TypeScript twin is C2.
@@ -56,8 +76,23 @@ const CONTROLS: &[Row] = &[
         "7:5 Proof",
     ),
     Row::new("C6", SQLITE, Proof)
-        .ts("requirePublisher(u, doc);\npublish(doc);", "7:3 Proof")
-        .py("require_publisher(u, doc)\npublish(doc)", "7:5 Proof"),
+        .ts(
+            "doc = await fetch(wsId); requirePublisher(u, doc);\npublish(doc);",
+            "7:3 Proof",
+        )
+        .py(
+            "doc = await fetch(wsId); require_publisher(u, doc)\npublish(doc)",
+            "7:5 Proof",
+        ),
+    Row::new("C6-other", SQLITE, Never)
+        .ts(
+            "doc = await fetch(wsId); requirePublisher(u, ws);\npublish(doc);",
+            "7:3 StaticCandidate",
+        )
+        .py(
+            "doc = await fetch(wsId); require_publisher(u, ws)\npublish(doc)",
+            "7:5 StaticCandidate",
+        ),
 ];
 
 const RECEIVERS: &[Row] = &[
@@ -185,12 +220,32 @@ const REBINDING: &[Row] = &[
     // The saved original keeps its equality after the rebind.
     Row::new("saved", SQLITE, Pinned)
         .ts(
-            "admin(u, wsId);\nws = await fetch(wsId);\nconst saved = ws;\nws = pick();\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, saved.id]);",
+            "ws = await fetch(wsId);\nadmin(u, wsId);\nconst saved = ws;\nws = otherId;\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, saved.id]);",
             "10:3 Proof",
         )
         .py(
-            "admin(u, wsId)\nws = await fetch(wsId)\nsaved = ws\nws = pick()\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, saved.id))",
+            "ws = await fetch(wsId)\nadmin(u, wsId)\nsaved = ws\nws = otherId\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, saved.id))",
             "10:5 Proof",
+        ),
+    // The rebound name does not.
+    Row::new("saved-new", SQLITE, Never)
+        .ts(
+            "ws = await fetch(wsId);\nadmin(u, wsId);\nconst saved = ws;\nws = otherId;\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
+            "10:3 StaticCandidate",
+        )
+        .py(
+            "ws = await fetch(wsId)\nadmin(u, wsId)\nsaved = ws\nws = otherId\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
+            "10:5 StaticCandidate",
+        ),
+    // The price: `pick` is a call between the check and the write.
+    Row::new("saved-call", SQLITE, Pinned)
+        .ts(
+            "ws = await fetch(wsId);\nadmin(u, wsId);\nconst saved = ws;\nws = pick();\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, saved.id]);",
+            "10:3 Unknown{MayMutation}",
+        )
+        .py(
+            "ws = await fetch(wsId)\nadmin(u, wsId)\nsaved = ws\nws = pick()\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, saved.id))",
+            "10:5 Unknown{MayMutation}",
         ),
 ];
 
@@ -344,12 +399,12 @@ const NESTED: &[Row] = &[
 const OWNERS: &[Row] = &[
     Row::new("owners", SQLITE, Pinned)
     .ts_with(
-        "requirePublisher(u, doc);\npublish(doc);\nx.publish(doc);",
+        "doc = await fetch(wsId); requirePublisher(u, doc);\npublish(doc);\nx.publish(doc);",
         "export function other(d) {\n  publish(d);\n}\npublish(doc);\n",
         "7:3 Proof; 11:3 Unknown{InterproceduralNotSupported}; 13:1 Unknown{InterproceduralNotSupported}",
     )
     .py_with(
-        "require_publisher(u, doc)\npublish(doc)\nx.publish(doc)",
+        "doc = await fetch(wsId); require_publisher(u, doc)\npublish(doc)\nx.publish(doc)",
         "def other(d):\n    publish(d)\npublish(doc)\n",
         "7:5 Proof; 8:5 Unknown{OpaqueCall}; 10:5 Unknown{InterproceduralNotSupported}; 11:1 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
     ),
@@ -361,12 +416,12 @@ const OWNERS: &[Row] = &[
     // leaves every TS sink Unknown.
     Row::new("owners-gapped", SQLITE, Pinned)
         .ts_with(
-            "requirePublisher(u, doc);\npublish(doc);\nx.publish(doc);",
+            "doc = await fetch(wsId); requirePublisher(u, doc);\npublish(doc);\nx.publish(doc);",
             "export function other(d) {\n  publish(d);\n}\npublish(doc);\nfunction gapped(d) {\n  const g = function* () { yield d; };\n  publish(d);\n}\n",
             "7:3 Proof; 11:3 Unknown{InterproceduralNotSupported}; 13:1 Unknown{InterproceduralNotSupported}; 16:3 Unknown{InterproceduralNotSupported}",
         )
         .py_with(
-            "require_publisher(u, doc)\npublish(doc)\nx.publish(doc)",
+            "doc = await fetch(wsId); require_publisher(u, doc)\npublish(doc)\nx.publish(doc)",
             "def other(d):\n    publish(d)\npublish(doc)\ndef gapped(d):\n    ys = [y for y in d]\n    publish(d)\n",
             "7:5 Proof; 8:5 Unknown{OpaqueCall}; 10:5 Unknown{InterproceduralNotSupported}; 11:1 Unknown{InterproceduralNotSupported, UnsupportedConstruct}; 14:5 Unknown{InterproceduralNotSupported, UnsupportedConstruct}",
         )
@@ -386,46 +441,62 @@ const METHODS: &[Row] = &[
 
 const OPTIONAL: &[Row] = &[
     Row::new("E-optional-guard", SQLITE, Pinned).ts(
-        "requirePublisher?.(u, doc);\npublish(doc);",
+        "doc = await fetch(wsId); requirePublisher?.(u, doc);\npublish(doc);",
         "7:3 StaticCandidate",
     ),
     Row::new("E-optional-member-guard", SQLITE, Pinned).ts(
-        "auth?.requirePublisher(u, doc);\npublish(doc);",
+        "doc = await fetch(wsId); auth?.requirePublisher(u, doc);\npublish(doc);",
         "7:3 StaticCandidate",
     ),
     Row::new("E-new-guard", SQLITE, Pinned).ts(
-        "new requirePublisher(u, doc);\npublish(doc);",
+        "doc = await fetch(wsId); new requirePublisher(u, doc);\npublish(doc);",
         "7:3 Unknown{OpaqueCall}",
     ),
     Row::new("E-optional-sink", SQLITE, Pinned).ts(
-        "requirePublisher(u, doc);\npublish?.(doc);",
+        "doc = await fetch(wsId); requirePublisher(u, doc);\npublish?.(doc);",
         "7:3 Unknown{DynamicCall, UnsupportedConstruct}",
     ),
-    Row::new("E-new-sink", SQLITE, Pinned).ts("requirePublisher(u, doc);\nnew publish(doc);", ""),
+    Row::new("E-new-sink", SQLITE, Pinned).ts(
+        "doc = await fetch(wsId); requirePublisher(u, doc);\nnew publish(doc);",
+        "",
+    ),
     // `auth` names the guard module, so this callee is no sink on either
     // route; the `store` twin names the sink module.
-    Row::new("E-optional-callee", SQLITE, Pinned)
-        .ts("requirePublisher(u, doc);\n(auth?.publish)(doc);", ""),
+    Row::new("E-optional-callee", SQLITE, Pinned).ts(
+        "doc = await fetch(wsId); requirePublisher(u, doc);\n(auth?.publish)(doc);",
+        "",
+    ),
     Row::new("E-optional-callee-store", SQLITE, Pinned).ts(
-        "requirePublisher(u, doc);\n(store?.publish)(doc);",
+        "doc = await fetch(wsId); requirePublisher(u, doc);\n(store?.publish)(doc);",
         "7:3 Unknown{DynamicCall, UnsupportedConstruct}",
     ),
 ];
 
 const LITERALS: &[Row] = &[
+    // Loaded and checked inside the finally.
     Row::new("L-finally", SQLITE, Pinned)
+        .ts("try {\n  x = 1;\n} finally {\n  ws = await fetch(wsId); admin(u, wsId);\n  query(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);\n}", "10:5 Unknown{UnsupportedConstruct}")
+        .py("try:\n    x = 1\nfinally:\n    ws = await fetch(wsId); admin(u, wsId)\n    execute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))", "10:9 Proof"),
+    Row::new("N-finally-other-check", SQLITE, Never)
+        .ts("try {\n  pick();\n} finally {\n  ws = await fetch(wsId); admin(u, otherId);\n  query(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);\n}", "10:5 Unknown{UnsupportedConstruct}")
+        .py("try:\n    pick()\nfinally:\n    ws = await fetch(wsId); admin(u, otherId)\n    execute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))", "10:9 StaticCandidate"),
+    // The price: the finally stands between the check and the statement.
+    Row::new("L-finally-early", SQLITE, Pinned)
         .ts(
             "admin(u, ws.id);\ntry {\n  pick();\n} finally {\n  query(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);\n}",
             "10:5 Unknown{UnsupportedConstruct}",
         )
         .py(
             "admin(u, ws.id)\ntry:\n    pick()\nfinally:\n    execute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
-            "10:9 Proof",
+            "10:9 Unknown{MayMutation}",
         ),
+    // Loaded and checked after the optional call.
+    Row::new("L-after-optional", SQLITE, Pinned)
+        .ts("requirePublisher?.(u, doc);\nws = await fetch(wsId); admin(u, wsId);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);", "8:3 StaticCandidate"),
     // MAYBE-CHANGED: the optional call was given `u` and `doc`, which may reach
     // `ws`. The change is only possible, so Unknown would be the honest class.
-    // The candidate is a false alarm, never a false proof.
-    Row::new("L-after-optional", SQLITE, Pinned).ts(
+    // The candidate is a false alarm, never a false proof. The shared route says Unknown.
+    Row::new("L-after-optional-early", SQLITE, Pinned).ts(
         "admin(u, ws.id);\nrequirePublisher?.(u, doc);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
         "8:3 StaticCandidate",
     ),
@@ -433,20 +504,15 @@ const LITERALS: &[Row] = &[
     // same source with only the construct Oxc gaps removed. Both routes must
     // prove them, so a listed shared proof rests on nothing but that construct.
     Row::new("L-finally-twin", SQLITE, Proof)
-        .ts(
-            "admin(u, ws.id);\npick();\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
-            "8:3 Proof",
-        )
-        .py(
-            "admin(u, ws.id)\npick()\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))",
-            "8:5 Proof",
-        ),
-    Row::new("L-after-optional-twin", SQLITE, Proof).ts(
-        "admin(u, ws.id);\nrequirePublisher(u, doc);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);",
-        "8:3 Proof",
-    ),
+        .ts("x = 1;\nws = await fetch(wsId); admin(u, wsId);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);", "8:3 Proof")
+        .py("x = 1\nws = await fetch(wsId); admin(u, wsId)\nexecute(\"UPDATE workspaces SET name=? WHERE id=?\", (name, ws.id))", "8:5 Proof"),
+    Row::new("L-after-optional-twin", SQLITE, Proof)
+        .ts("requirePublisher(u, doc);\nws = await fetch(wsId); admin(u, wsId);\nquery(\"UPDATE workspaces SET name=? WHERE id=?\", [name, ws.id]);", "8:3 Proof"),
     Row::new("E-optional-member-guard-twin", SQLITE, Proof)
-        .ts("auth.requirePublisher(u, doc);\npublish(doc);", "7:3 Proof"),
+        .ts(
+            "doc = await fetch(wsId); auth.requirePublisher(u, doc);\npublish(doc);",
+            "7:3 Proof",
+        ),
     // Negative controls for the listed entries. None may prove on shared.
     // If `pick()` throws, the finally runs the query before the guard ran.
     Row::new("N-finally-guard-in-try", SQLITE, Never)
@@ -683,7 +749,11 @@ fn shared_gap_entries_are_justified() {
             entry.witness
         };
         assert_eq!(
-            harness::witness_at(&run.shared, entry.at),
+            // The shared route names a loaded row by its call and not by its local.
+            harness::witness_at(&run.shared, entry.at)
+                .iter()
+                .map(|step| step.replace("%t#2", "doc#1"))
+                .collect::<Vec<_>>(),
             shared_witness,
             "{label}: shared path witness"
         );

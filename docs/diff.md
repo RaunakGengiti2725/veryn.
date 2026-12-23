@@ -149,6 +149,6 @@ line format, and never prints the success sentence.
 ## Limits
 
 - Each tree is captured and analyzed cold on its own. No result is cached or reused between them.
-- There is no Git integration. Check out each revision into its own directory.
+- `veryn diff` has no Git integration. Check out each revision into its own directory.
 - Only deep obligations are compared. Syntax-only languages are reported as
   counts, not matched sink by sink.

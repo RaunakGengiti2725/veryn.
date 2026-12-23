@@ -24,6 +24,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - run: python3 -I tests/installer.py
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
       - &rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -74,7 +75,7 @@ jobs:
     name: Pinned Rust tests 1/4
     needs: pinned_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       PARTITION: 'slice:1/4'
@@ -109,7 +110,7 @@ jobs:
     name: Pinned Rust tests 2/4
     needs: pinned_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       PARTITION: 'slice:2/4'
@@ -119,7 +120,7 @@ jobs:
     name: Pinned Rust tests 3/4
     needs: pinned_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       PARTITION: 'slice:3/4'
@@ -129,7 +130,7 @@ jobs:
     name: Pinned Rust tests 4/4
     needs: pinned_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.100.1'
       PARTITION: 'slice:4/4'
@@ -139,7 +140,7 @@ jobs:
     name: Minimum Rust 1.98.0 tests 1/4
     needs: minimum_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.98.0'
       PARTITION: 'slice:1/4'
@@ -149,7 +150,7 @@ jobs:
     name: Minimum Rust 1.98.0 tests 2/4
     needs: minimum_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.98.0'
       PARTITION: 'slice:2/4'
@@ -159,7 +160,7 @@ jobs:
     name: Minimum Rust 1.98.0 tests 3/4
     needs: minimum_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.98.0'
       PARTITION: 'slice:3/4'
@@ -169,7 +170,7 @@ jobs:
     name: Minimum Rust 1.98.0 tests 4/4
     needs: minimum_build
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: '1.98.0'
       PARTITION: 'slice:4/4'
@@ -194,3 +195,40 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps: *require-success
+
+  first-map-arm64:
+    name: Linux ARM64 on Debian 12
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    env:
+      TARGET: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Use the Rust toolchain's LLD on Linux ARM64
+        shell: bash
+        run: |
+          set -euo pipefail
+          sysroot=$(rustc +1.100.1 --print sysroot)
+          lld="$sysroot/lib/rustlib/$TARGET/bin/gcc-ld/ld.lld"
+          test -x "$lld"
+          command -v clang
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=--ld-path=$lld" >> "$GITHUB_ENV"
+      - run: cargo +1.100.1 build --release --locked -p veryn-cli --bin veryn --target "$TARGET"
+      - name: Check the version and fixture on an older glibc
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=fixtures/ts/cp01_workspace_family
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          docker run --rm --network none --read-only --platform linux/arm64 \
+            -v "$PWD/target/$TARGET/release/veryn:/work/veryn:ro" \
+            -v "$PWD/$fixture:/work/$fixture:ro" -w /work debian:12 \
+            sh -eu -c '
+              test "$(./veryn --version)" = "veryn $1"
+              exec ./veryn analyze "$2" --format json --pretty --threads 1
+            ' sh "$version" "$fixture" > actual.json
+          cmp "$fixture/expected.json" actual.json

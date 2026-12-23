@@ -2,19 +2,19 @@
   "schema": "veryn.analysis/0",
   "analyzer": {
     "name": "veryn-cold",
-    "version": "0.0.0",
+    "version": "1.0.0-preview.1",
     "ir_version": 2,
     "deps": {
       "oxc": "0.162.0"
     }
   },
   "inputs": {
-    "snapshot": "b3:98e9df7fd1f6884376662453b800701d32a8f24dfb16a82841eecd9b071e3d7c",
+    "snapshot": "b3:e792cc162c977101db11050500a8dbc5f3ae4e5089944b1d912d80f0339773ee",
     "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
-    "policy_version": "b3:6d1edd1b52e0901514d120fc78b6db4aabac52bc4ce80c5dc6afaba115675ac6",
+    "policy_version": "b3:34d9d5c750b2e7eaa41a567fd73aa9eed2d015e30800394b8208cca178b0e4b4",
     "rule_versions": [
       "perm-dataflow/0"
     ],
@@ -65,11 +65,11 @@
       },
       "evidence": [
         {
-          "id": "b3:45ec921af08f98973764caee1363a64731d8ee7f3e0584c03f9178f792c65e62",
+          "id": "b3:8c4f3737ac0f7e8a8dc278debd7e07b23681507a39ab88de1f756f2a04e42665",
           "obligation": "b3:0eff03c9d068669e1709d04ee6fab925f8620addc818de6b0611296930d4974a",
           "class": "Unknown",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:3fd8dbd7644e24dbf6dffaff37a484281293d1f49cb21acbfe4502363a284a5d",
+          "inputs_digest": "b3:a91ff6912946d8112739b9303b56cea3a48b5475badb1d2c9d58ff27ec2a2bc7",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,
@@ -138,11 +138,11 @@
       },
       "evidence": [
         {
-          "id": "b3:1e1697bc9dab40be3338252a0a347517515e5e620c2a43f70c4724f4b15d3ca4",
+          "id": "b3:f85df05ab915ba4fbf856ac9e3575a42522f1d0bb808926d75f456cdcf32596b",
           "obligation": "b3:a745081cdb39bc7721570012632b2e42b2bef9b81848ff9d3a98c34d87a31727",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:3fd8dbd7644e24dbf6dffaff37a484281293d1f49cb21acbfe4502363a284a5d",
+          "inputs_digest": "b3:a91ff6912946d8112739b9303b56cea3a48b5475badb1d2c9d58ff27ec2a2bc7",
           "assumptions": [
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",
@@ -226,11 +226,11 @@
       },
       "evidence": [
         {
-          "id": "b3:c1eafe6276aec210a75ce1c73850e98ac5888b0d85f4d01205a1c50e720af1a7",
+          "id": "b3:a00e1557761daaa76609ffe69a3343c30fb7cb5adb7f6aee9b0b438d3c88f034",
           "obligation": "b3:83c2327dc9081b700347b31c938cf74b05d9b5f4b2d79afd6a0d3ed2adda41d4",
           "class": "StaticCandidate",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:3fd8dbd7644e24dbf6dffaff37a484281293d1f49cb21acbfe4502363a284a5d",
+          "inputs_digest": "b3:a91ff6912946d8112739b9303b56cea3a48b5475badb1d2c9d58ff27ec2a2bc7",
           "assumptions": [],
           "assumption_checks": {},
           "bounds": null,

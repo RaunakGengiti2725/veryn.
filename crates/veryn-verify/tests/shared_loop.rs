@@ -99,6 +99,87 @@ fn proves(r: &Run, name: &str, guard: usize) {
     assert_eq!(origins, want, "{name}");
 }
 
+/// A right program without a proof: Unknown with exactly `cause`, and no origin.
+fn lost(r: &Run, name: &str, cause: Cause) {
+    let task = one(r, name);
+    assert_eq!(task.state, TaskState::Unknown(vec![cause]), "{name}");
+    let body = evidence(task);
+    assert_eq!(body.unknown_causes, BTreeSet::from([cause]), "{name}");
+    assert!(body.fact_origins.is_empty(), "{name}");
+    assert_eq!(body.path_witness, None, "{name}");
+}
+
+/// The source of a case with `doc` loaded in front of the body.
+fn loaded_case(g: Grammar, c: &Case) -> Run {
+    source(g, &straight::loaded(g, c.source(g)))
+}
+
+/// A loop body with loaded rows, in `run(user, key, channels, n)`. An empty Python body
+/// means that the form cannot be written there without a gap: an assignment in a Python
+/// loop body is one.
+struct Form {
+    name: &'static str,
+    ts: &'static str,
+    py: &'static str,
+}
+
+impl Form {
+    fn text(&self, g: Grammar) -> Option<String> {
+        if g != Python {
+            return Some(format!(
+                "import {{ requirePublisher }} from \"./auth\";\nimport {{ publish, loadDoc }} from \"./store\";\nexport function run(user, key, channels, n) {{\n  {}\n}}\n",
+                self.ts
+            ));
+        }
+        (!self.py.is_empty()).then(|| {
+            format!(
+                "from docflow.auth import require_publisher\nfrom docflow.store import publish, load_doc\ndef run(user, key, channels, n):\n    {}\n",
+                self.py.replace('\n', "\n    ")
+            )
+        })
+    }
+}
+
+/// Loops that prove. Nothing stands between the check and the sink, and no sink of an
+/// earlier trip stands before the check of the same row.
+const PROVED: [Form; 7] = [
+    Form {
+        name: "loop_before_the_check",
+        ts: "const doc = loadDoc(key); for (const c of channels) { } requirePublisher(user, doc); publish(doc);",
+        py: "doc = load_doc(key)\nfor c in channels:\n    pass\nrequire_publisher(user, doc)\npublish(doc)",
+    },
+    Form {
+        name: "one_trip",
+        ts: "const doc = loadDoc(key); for (const c of channels) { requirePublisher(user, doc); publish(doc); break; }",
+        py: "doc = load_doc(key)\nfor c in channels:\n    require_publisher(user, doc)\n    publish(doc)\n    break",
+    },
+    Form {
+        name: "one_trip_after_continue",
+        ts: "const doc = loadDoc(key); for (const c of channels) { if (c) { continue; } requirePublisher(user, doc); publish(doc); return; }",
+        py: "doc = load_doc(key)\nfor c in channels:\n    if c:\n        continue\n    require_publisher(user, doc)\n    publish(doc)\n    return",
+    },
+    Form {
+        name: "load_each_trip",
+        ts: "for (const c of channels) { const doc = loadDoc(c); requirePublisher(user, doc); publish(doc); }",
+        py: "",
+    },
+    Form {
+        name: "continue_or_load_each_trip",
+        ts: "for (const c of channels) { if (c) { continue; } const doc = loadDoc(key); requirePublisher(user, doc); publish(doc); }",
+        py: "",
+    },
+    Form {
+        name: "while_load_each_trip",
+        ts: "while (n) { const doc = loadDoc(key); requirePublisher(user, doc); publish(doc); n = user; }",
+        py: "",
+    },
+    Form {
+        name: "update_clause_load_each_trip",
+        ts: "for (n = n; n; n = user) { const doc = loadDoc(key); requirePublisher(user, doc); publish(doc); }",
+        py: "",
+    },
+];
+
 /// A static candidate with exactly these witness steps (line, column, note),
 /// ending at the sink and never stepping on a guard call.
 fn misses<'a>(r: &'a Run, g: Grammar, name: &str, steps: &[(u32, u32, &str)]) -> &'a EvidenceBody {
@@ -265,8 +346,10 @@ fn loop_stable() {
                 owner_gap(&r, g, c.name, at);
                 continue;
             }
-            let pre_loop = guards(&r, g)[0];
-            proves(&r, c.name, pre_loop);
+            // The sink of one trip, or the loop itself, stands between the check and the
+            // next sink, also when the row is loaded.
+            lost(&r, c.name, Cause::MayMutation);
+            lost(&loaded_case(g, c), c.name, Cause::MayMutation);
         }
         // The original L02 and L03 texts use `<` and `+`, which the shared
         // route does not lower yet. Pinned so that lowering binary operators
@@ -283,6 +366,43 @@ fn loop_stable() {
             BACK_EDGE_BINARY.name,
             by(g, (80, 7, 19), (59, 7, 23)),
         );
+    }
+}
+
+/// The near forms of the loops without a proof. The only origin is the guard, and the same
+/// form with a check of `channels` in place of the row, or with a check that may not run, is
+/// never proved.
+#[test]
+fn loop_near_forms_prove() {
+    for g in ALL {
+        let mut seen = 0;
+        for form in &PROVED {
+            let Some(text) = form.text(g) else {
+                continue;
+            };
+            seen += 1;
+            let r = source(g, &text);
+            let guard = guards(&r, g);
+            assert_eq!(guard.len(), 1, "{g:?} {}", form.name);
+            proves(&r, form.name, guard[0]);
+            let call = format!("{}(user, doc)", guard_name(g));
+            let other = format!("{}(user, channels)", guard_name(g));
+            let maybe = by(g, format!("if (n) {{ {call}; }}"), format!("if n: {call}"));
+            for (from, to) in [
+                (call.clone(), other),
+                (by(g, format!("{call};"), call), maybe),
+            ] {
+                assert_eq!(text.matches(&from).count(), 1, "{g:?} {}", form.name);
+                let wrong = source(g, &text.replace(&from, &to));
+                assert_eq!(
+                    one(&wrong, form.name).state,
+                    MISS,
+                    "{g:?} {} {to}",
+                    form.name
+                );
+            }
+        }
+        assert_eq!(seen, by(g, 7, 3));
     }
 }
 
@@ -441,9 +561,18 @@ fn loop_per_trip() {
             &ELEMENT_CHECKED,
         ] {
             let r = case(g, c);
-            let guard = guards(&r, g);
-            assert_eq!(guard.len(), 1);
-            proves(&r, c.name, guard[0]);
+            assert_eq!(guards(&r, g).len(), 1);
+            // The object is the caller's, or on the shared route the rebinding costs it.
+            let written = if c.name == PER_TRIP_REBOUND.name {
+                Cause::MayMutation
+            } else {
+                Cause::UnboundResource
+            };
+            lost(&r, c.name, written);
+        }
+        // Loaded once in front of the loop, the sink of a trip stands before the next check.
+        for c in [&PER_TRIP, &CONTINUE_GUARDED] {
+            lost(&loaded_case(g, c), c.name, Cause::MayMutation);
         }
     }
 }
@@ -533,7 +662,8 @@ fn loop_update_clause() {
         );
 
         // U3 (control): the update rebinds an unrelated variable, so the
-        // line-4 guard still covers every trip.
+        // line-4 guard still covers every trip. The sink of a trip costs the
+        // proof of the next one. `update_clause_load_each_trip` proves.
         let name = "U3 update_rebinds_other";
         let r = source(
             g,
@@ -545,7 +675,7 @@ fn loop_update_clause() {
         let guard = guards(&r, g);
         assert_eq!(guard.len(), 1, "{g:?} {name}");
         assert_eq!(lc(&r.call_location(guard[0])).0, 4, "{g:?} {name}");
-        proves(&r, name, guard[0]);
+        lost(&r, name, Cause::MayMutation);
 
         // U4: the only guard is in the update, which runs after the first
         // trip, so the first trip's sink is unguarded.
@@ -626,9 +756,18 @@ fn loop_target_shadow() {
         // The call through the loop target is dynamic, never the import.
         let callee = r.callee(call[0]).expect("kept guard call");
         assert!(matches!(callee, Callee::Dynamic(_)), "{g:?} {callee:?}");
-        // Pinned actual: Unknown with both causes.
+        // Pinned actual: Unknown with both causes. On Python the called value may also raise
+        // while it handles an exception, which is one cause more.
         let task = one(&r, TARGET_SHADOW.name);
-        let causes = vec![Cause::DynamicCall, Cause::UnsupportedConstruct];
+        let causes = if g == Grammar::Python {
+            vec![
+                Cause::DynamicCall,
+                Cause::OpaqueCall,
+                Cause::UnsupportedConstruct,
+            ]
+        } else {
+            vec![Cause::DynamicCall, Cause::UnsupportedConstruct]
+        };
         assert_eq!(task.state, TaskState::Unknown(causes.clone()), "{g:?}");
         let body = evidence(task);
         assert_eq!(body.unknown_causes, causes.into_iter().collect());
@@ -747,7 +886,14 @@ fn loop_oxc() {
             never_proves(&shared, c.name);
             continue;
         };
-        assert_eq!(finding.task.state, task.state, "{}", c.name);
+        if c.name == PER_TRIP_REBOUND.name {
+            // Neither route proves it, each for a reason of its own.
+            let state = |cause| TaskState::Unknown(vec![cause]);
+            assert_eq!(finding.task.state, state(Cause::UnboundResource));
+            assert_eq!(task.state, state(Cause::MayMutation));
+        } else {
+            assert_eq!(finding.task.state, task.state, "{}", c.name);
+        }
         assert_eq!(
             finding.task.obligation.stable_requirement, task.obligation.stable_requirement,
             "{}",
@@ -768,5 +914,10 @@ fn loop_oxc() {
                 .map(|w| w.steps.last().unwrap().at.clone())
         };
         assert_eq!(last(&finding.task), last(task), "{}", c.name);
+    }
+    for form in &PROVED {
+        let report = oxc(&form.text(Typescript).unwrap());
+        assert_eq!(report.obligations.len(), 1, "{}", form.name);
+        assert_eq!(report.obligations[0].task.state, PROOF, "{}", form.name);
     }
 }

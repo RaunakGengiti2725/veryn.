@@ -5,6 +5,7 @@ mod adapter;
 #[path = "shared_straight/fixtures.rs"]
 mod fixtures;
 use adapter::{Outcome, run};
+use veryn_core::evidence::UnknownCause;
 use veryn_core::task::{
     ResolvedClass::{EstablishedUnderModel, StaticCandidate},
     TaskState,
@@ -58,19 +59,21 @@ fn cleanup_no_false_proof() {
                 StaticCandidate
             };
             assert_eq!(
-                verdict(g, name, ts, py, "user, doc, c"),
+                verdict(g, name, ts, py, "user, doc, c", name == "P0"),
                 Some(TaskState::Resolved(want))
             );
         }
     }
 }
 
+/// `args` holds `doc`. A row that must prove loads it, see [`fixtures::loaded`].
 fn verdict(
     g: veryn_lang::universal::Grammar,
     name: &str,
     ts: &str,
     py: &str,
     args: &str,
+    load: bool,
 ) -> Option<TaskState> {
     let s = if g == Python {
         format!(
@@ -79,9 +82,10 @@ fn verdict(
         )
     } else {
         format!(
-            "import {{ requirePublisher }} from \"./auth\";\nimport {{ publish }} from \"./store\";\nexport function run({args}) {{ {ts} }}\n"
+            "import {{ requirePublisher }} from \"./auth\";\nimport {{ publish }} from \"./store\";\nexport function run({args}) {{\n{ts} }}\n"
         )
     };
+    let s = if load { fixtures::loaded(g, &s) } else { s };
     let r = run(g, fixtures::path(g), &s, &fixtures::policy(g));
     match r.outcomes.as_slice() {
         [Outcome::Checked { task, .. }] => {
@@ -115,7 +119,7 @@ fn cleanup_handler_sinks() {
             ("pair", false, "publish(user, doc)"),
             ("wrong_resource", true, "publish(user, doc)"),
             ("open", false, "publish(doc)"),
-            ("proof", true, "publish(doc)"),
+            ("guarded", true, "publish(doc)"),
         ] {
             let row = format!("{body}_{suffix}");
             let ts_guard = if guarded {
@@ -130,14 +134,21 @@ fn cleanup_handler_sinks() {
             };
             let ts = format!("{ts_guard}{}", ts.replace("SINK", sink));
             let py = format!("{py_guard}{}", py.replace("SINK", sink));
-            let want = if suffix == "proof" {
-                EstablishedUnderModel
+            // Correct, but `k()` runs between the check and the write.
+            let want = if suffix == "guarded" {
+                TaskState::Unknown(vec![UnknownCause::MayMutation])
             } else {
-                StaticCandidate
+                TaskState::Resolved(StaticCandidate)
             };
             for g in fixtures::ALL {
-                if verdict(g, &row, &ts, &py, "user, doc, c, xs, v")
-                    != Some(TaskState::Resolved(want))
+                if verdict(
+                    g,
+                    &row,
+                    &ts,
+                    &py,
+                    "user, doc, c, xs, v",
+                    suffix == "guarded",
+                ) != Some(want.clone())
                 {
                     mismatches.push((row.clone(), g));
                 }

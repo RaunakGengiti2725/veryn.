@@ -1,5 +1,6 @@
 //! The third view: promoted files on the shared route. Each promoted file runs
-//! once, in path order, after the universal index. Its observed neutral sinks
+//! once, after the universal index, on the pool if there is one. The results are
+//! joined in path order. Its observed neutral sinks
 //! join the shared findings on the exact site key. Any failure leaves a
 //! located Unknown for every observed sink; it never removes one. A file that
 //! fails as a whole is not complete, because its other calls were not compared
@@ -8,13 +9,13 @@
 use super::{inventory::Inventory, promotion::Promotion};
 use crate::{
     budget::Limits,
-    cold::{Error, IR_VERSION},
+    cold::{Driver, Error, IR_VERSION},
     perm::{compile, verdict},
     policy::{Policy, PolicyError, ProjectPolicy, selectors},
     vn,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     panic::{AssertUnwindSafe, catch_unwind},
 };
 use veryn_core::{
@@ -74,14 +75,25 @@ fn all_unknown(observed: Vec<SyntaxSink>, cause: UnknownCause) -> Vec<LocatedSin
         .collect()
 }
 
-/// Runs every promoted file and moves its sinks out of the syntax view.
+/// One promoted file, before it runs.
+struct Job {
+    grammar: Grammar,
+    /// Its row in the coverage of the inventory.
+    row: usize,
+    observed: Vec<SyntaxSink>,
+}
+
+/// Runs every promoted file and moves its sinks out of the syntax view. Only the runs
+/// themselves share the pool. What they need is made before them and what they give is joined
+/// after them, both in path order, so nothing depends on which file is done first.
 pub(super) fn apply(
     project: ContentDigest,
     text: Option<&str>,
-    jobs: &BTreeMap<RepoPath, (Grammar, &[u8])>,
+    files: &BTreeMap<RepoPath, (Grammar, &[u8])>,
     promotion: &Promotion<'_>,
     inventory: &mut Inventory,
     snapshot: &ProjectSnapshot,
+    parallel: Option<(&Driver, Option<u64>)>,
 ) -> Result<(BTreeMap<RepoPath, SharedFile>, Vec<MissingGuard>), Error> {
     let mut out = BTreeMap::new();
     let mut missing = Vec::new();
@@ -90,7 +102,9 @@ pub(super) fn apply(
         return Ok((out, missing));
     };
     let mut policies = BTreeMap::new();
-    for (path, &(grammar, bytes)) in jobs {
+    let mut jobs = BTreeMap::new();
+    let mut runs = Vec::new();
+    for (path, &(grammar, bytes)) in files {
         if !promotion.contains(grammar) {
             continue;
         }
@@ -112,7 +126,7 @@ pub(super) fn apply(
             .into_iter()
             .partition(|s| s.0.at.path() == path);
         inventory.sinks = rest;
-        let policy = policies.entry(grammar).or_insert_with(|| {
+        if let Entry::Vacant(entry) = policies.entry(grammar) {
             let policy = restricted(ProjectPolicy::project_grammar(text, grammar), snapshot);
             // The whole policy is valid, so one of its guards establishes the
             // predicate, and that guard has no form for this language.
@@ -123,21 +137,55 @@ pub(super) fn apply(
                     predicate: name.clone(),
                 });
             }
-            policy
-        });
-        let file = match policy {
-            Err(_) => failed(grammar, observed, SharedFailure::Compile),
-            Ok(policy) => {
-                let inputs = inputs(project, grammar, policy)?;
-                let run = promotion.run;
-                match catch_unwind(AssertUnwindSafe(|| {
-                    run(grammar, path, bytes, policy, inputs)
-                })) {
-                    Err(_) => failed(grammar, observed, SharedFailure::Panic),
-                    Ok(Err(_)) => failed(grammar, observed, SharedFailure::Compile),
-                    Ok(Ok(report)) => joined(grammar, observed, report),
+            entry.insert(match policy {
+                Ok(policy) => {
+                    let inputs = inputs(project, grammar, &policy)?;
+                    Some((policy, inputs))
                 }
-            }
+                Err(_) => None,
+            });
+        }
+        if policies[&grammar].is_some() {
+            runs.push((path, bytes));
+        }
+        let job = Job {
+            grammar,
+            row,
+            observed,
+        };
+        jobs.insert(path, job);
+    }
+    let run = |path: &RepoPath, bytes: &[u8]| {
+        let grammar = jobs[path].grammar;
+        let (policy, inputs) = policies[&grammar].as_ref().ok_or(SharedFailure::Compile)?;
+        // A panic is the failure of this file alone, so it must not reach the pool.
+        catch_unwind(AssertUnwindSafe(|| {
+            (promotion.run)(grammar, path, bytes, policy, inputs.clone())
+        }))
+        .map_err(|_| SharedFailure::Panic)?
+        .map_err(|_| SharedFailure::Compile)
+    };
+    let mut results: BTreeMap<&RepoPath, Result<Report, SharedFailure>> = match parallel {
+        // The index has reported these files to the observer already.
+        Some((driver, seed)) => driver.schedule(runs, seed, &|_, _| {}, run),
+        None => runs
+            .into_iter()
+            .map(|(path, bytes)| (path, run(path, bytes)))
+            .collect(),
+    }
+    .into_iter()
+    .collect();
+    for (path, job) in jobs {
+        let Job {
+            grammar,
+            row,
+            observed,
+        } = job;
+        // A file without a result had no policy to run with.
+        let result = results.remove(path).unwrap_or(Err(SharedFailure::Compile));
+        let file = match result {
+            Ok(report) => joined(grammar, observed, report),
+            Err(failure) => failed(grammar, observed, failure),
         };
         recount(inventory, row, &file);
         if failed_as_a_whole(&file) {

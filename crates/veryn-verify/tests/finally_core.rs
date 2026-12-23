@@ -7,6 +7,11 @@
 //! `other()` are opaque calls that may throw. Conditions are opaque.
 //! The T17 oracle enumerates concrete paths with the core interpreter in
 //! `finally_paths.rs` and shares no logic with perm/ or vn/.
+//!
+//! A `finally` between the check and the write takes the proof away today, whatever stands in
+//! it. So the tests ask two questions: whether the permission reaches the sink, which is what
+//! the handling of finalizers decides, and what the final answer is. [`holds`] asks both and
+//! has a proving twin, the same program with one more check right before the sink.
 #[path = "../../veryn-core/tests/support/finally_paths.rs"]
 mod finally_paths;
 
@@ -606,9 +611,13 @@ fn sink(f: &FunctionIr, name: &str) -> Sink {
             index: 0,
             fields: Vec::new(),
         },
-        resource: Resource::Argument {
+        // The value of `doc` is the key itself. See [`finally_whole_object_is_not_bound`].
+        resource: Resource::SqlKey {
             index: 0,
-            field: None,
+            table: "t".into(),
+            column: "id".into(),
+            alternate: false,
+            placeholder: 1,
         },
         opaque_sql: false,
     }
@@ -621,8 +630,11 @@ struct Outcome {
 }
 
 fn evaluate(f: &FunctionIr, text: &str, name: &str, limits: Limits) -> (Outcome, Evaluation) {
+    evaluate_sink(f, text, sink(f, name), limits)
+}
+
+fn evaluate_sink(f: &FunctionIr, text: &str, s: Sink, limits: Limits) -> (Outcome, Evaluation) {
     let p = policy::parse(text).unwrap();
-    let s = sink(f, name);
     let map = locations(f);
     let inputs = ContentDigest::snapshot("finally");
     let with_dm = compile::check_with_dm(f, &p, &s, &map, inputs, limits).unwrap();
@@ -662,10 +674,80 @@ fn proves(program: &[S], name: &'static str) -> FunctionIr {
     f
 }
 
+/// A `finally` or another call stands between the check and the write.
+fn lost() -> TaskState {
+    TaskState::Unknown(vec![UnknownCause::MayMutation])
+}
+
+/// Whether the permission for the value that the sink gets holds on every path to it.
+fn permitted(f: &FunctionIr, text: &str, name: &str) -> bool {
+    let p = policy::parse(text).unwrap();
+    let a = must::analyze(f, &p, Budget::default()).unwrap();
+    let at = sites(f, name)[0];
+    let Instr::Call { args, .. } = &f.block(at.block).unwrap().instrs()[at.index as usize] else {
+        unreachable!()
+    };
+    let Operand::Local(resource) = args[0] else {
+        unreachable!()
+    };
+    let point = Point::Instr(at);
+    let fact = |state: &veryn_verify::perm::State| {
+        let resource = a.values.read(point, resource).unwrap();
+        let user = a.values.param(0).unwrap();
+        state.facts.contains_key(&allowed(user, resource))
+    };
+    a.before(point).is_some_and(fact)
+}
+
+/// The program with one more check right before each sink with this name.
+fn checked_again(program: &[S], name: &str) -> Vec<S> {
+    let again = |body: &[S]| checked_again(body, name);
+    let mut out = vec![];
+    for stmt in program {
+        if matches!(stmt, Sink(found) if *found == name) {
+            out.push(G);
+        }
+        out.push(match stmt {
+            If(a, b) => If(again(a), again(b)),
+            While(body) => While(again(body)),
+            Loop(body) => Loop(again(body)),
+            Try {
+                body,
+                catch,
+                finally,
+            } => Try {
+                body: again(body),
+                catch: catch.as_deref().map(again),
+                finally: finally.as_deref().map(again),
+            },
+            _ => stmt.clone(),
+        });
+    }
+    out
+}
+
+/// The permission reaches the sink on every path, and there is still no proof.
+fn kept(program: &[S], name: &'static str) -> FunctionIr {
+    let (out, f) = outcome(program, name);
+    assert!(permitted(&f, ADMIN, name), "{}", f.to_text());
+    assert_eq!(out.state, lost(), "{}", f.to_text());
+    assert_eq!(out.notes, None);
+    f
+}
+
+/// The permission reaches the sink through the finalizer. There is no proof, only because of
+/// what stands between the check and the sink: with one more check there is one.
+fn holds(program: &[S], name: &'static str) -> FunctionIr {
+    let f = kept(program, name);
+    proves(&checked_again(program, name), name);
+    f
+}
+
 /// The notes of a StaticCandidate witness, without locations.
 fn candidate(program: &[S], name: &'static str) -> (Vec<String>, FunctionIr) {
     let (out, f) = outcome(program, name);
     assert_eq!(out.state, CANDIDATE, "{}", f.to_text());
+    assert!(!permitted(&f, ADMIN, name), "{}", f.to_text());
     let notes = out.notes.expect("witness");
     assert!(
         feasible(&f, name, &notes),
@@ -817,14 +899,31 @@ fn cleanup() -> Vec<S> {
     vec![Work("cleanup")]
 }
 
+/// Without a `finally` in between the check of a key proves the write. A check of an object
+/// that came from the caller does not say which stored row the write reaches.
 #[test]
-fn finally_guard_in_try_proves() {
-    proves(&[try_finally(vec![G], cleanup()), Sink("sink")], "sink");
+fn finally_whole_object_is_not_bound() {
+    let f = proves(&[G, Sink("sink")], "sink");
+    let whole = compile::Sink {
+        resource: Resource::Argument {
+            index: 0,
+            field: None,
+        },
+        ..sink(&f, "sink")
+    };
+    let (out, _) = evaluate_sink(&f, ADMIN, whole, Limits::default());
+    let state = TaskState::Unknown(vec![UnknownCause::UnboundResource]);
+    assert_eq!(out, Outcome { state, notes: None });
 }
 
 #[test]
-fn finally_guard_in_finalizer_proves() {
-    proves(
+fn finally_guard_in_try_holds() {
+    holds(&[try_finally(vec![G], cleanup()), Sink("sink")], "sink");
+}
+
+#[test]
+fn finally_guard_in_finalizer_holds() {
+    holds(
         &[try_finally(vec![Work("work")], vec![G]), Sink("sink")],
         "sink",
     );
@@ -832,7 +931,7 @@ fn finally_guard_in_finalizer_proves() {
 
 #[test]
 fn finally_early_return_never_reaches_sink() {
-    proves(
+    holds(
         &[
             try_finally(vec![when(vec![Return]), G], cleanup()),
             Sink("sink"),
@@ -878,11 +977,26 @@ fn finally_sink_in_finalizer_one_site() {
 
 #[test]
 fn finally_sink_in_finalizer_guarded_before() {
-    let f = proves(
+    let f = kept(
         &[G, try_finally(vec![Work("work")], vec![Sink("sink")])],
         "sink",
     );
     assert_eq!(sites(&f, "sink").len(), 1);
+}
+
+/// A check right before the sink, both in the finalizer. It proves the write if nothing in the
+/// `try` can throw. If something can, the finalizer has two ways in. Then it is not known that
+/// the key is still the parameter, and other code ran before the check. That is a price: the
+/// permission holds, and the same check behind the `try` proves the write.
+#[test]
+fn finally_check_right_before_a_sink_in_a_finalizer() {
+    let checked = || vec![G, Sink("sink")];
+    proves(&[Work("work"), try_finally(vec![], checked())], "sink");
+    for work in [Work("work"), Marked(vec!["m1", "m2", "m3"])] {
+        kept(&[try_finally(vec![work.clone()], checked())], "sink");
+        kept(&[G, try_finally(vec![work.clone()], checked())], "sink");
+        proves(&[try_finally(vec![work], vec![]), G, Sink("sink")], "sink");
+    }
 }
 
 /// `try { throw e } finally { cleanup() } S` reproduces `return; S`: the
@@ -922,7 +1036,7 @@ fn t7() -> Vec<S> {
 
 #[test]
 fn finally_break_continue_in_loop() {
-    proves(&t7(), "s1");
+    holds(&t7(), "s1");
     let (notes, _) = candidate(&t7(), "s2");
     // The loop exit reaches S2 before any guard.
     assert_eq!(notes, s(&["branch false", "no derivation for doc#0"]));
@@ -953,7 +1067,7 @@ fn finally_return_overrides_pending_throw() {
 
 #[test]
 fn finally_throw_replaces_pending_return() {
-    proves(
+    holds(
         &[
             try_finally(vec![when(vec![Return]), G], vec![when(vec![Throw])]),
             Sink("sink"),
@@ -964,7 +1078,7 @@ fn finally_throw_replaces_pending_return() {
 
 #[test]
 fn finally_conditional_override() {
-    proves(
+    holds(
         &[
             try_finally(vec![when(vec![Return]), G], vec![when(vec![Return])]),
             Sink("sink"),
@@ -975,7 +1089,7 @@ fn finally_conditional_override() {
 
 #[test]
 fn finally_nested_return_two_levels() {
-    proves(
+    holds(
         &[
             try_finally(
                 vec![try_finally(vec![when(vec![Return]), G], vec![Work("c1")])],
@@ -1101,7 +1215,7 @@ fn finally_catch_throws_into_finally() {
 /// the finalizer: a guard before the try survives every unwind.
 #[test]
 fn finally_region_marks_share_finalizer() {
-    let f = proves(
+    let f = holds(
         &[
             try_finally(vec![Marked(vec!["m1", "m2", "admin"])], cleanup()),
             Sink("sink"),
@@ -1112,7 +1226,8 @@ fn finally_region_marks_share_finalizer() {
         f.block(b).unwrap().terminator(),
         Terminator::Region { marks, .. } if marks.len() == 3
     )));
-    proves(
+    // The sink is in the finalizer. See [`finally_check_right_before_a_sink_in_a_finalizer`].
+    kept(
         &[
             G,
             try_finally(vec![Marked(vec!["m1", "m2", "m3"])], vec![Sink("sink")]),
@@ -1170,8 +1285,9 @@ fn finally_payload_identity() {
         &[Alias, G, try_finally(vec![ReturnDoc], vec![Sink("sink")])],
         "sink",
     );
+    assert!(permitted(&control, &text, "sink"), "{}", control.to_text());
     let (out, _) = evaluate(&control, &text, "sink", Limits::default());
-    assert_eq!(out.state, EUM, "{}", control.to_text());
+    assert_eq!(out.state, lost(), "{}", control.to_text());
     let killed = build(
         &[
             Alias,
@@ -1182,6 +1298,19 @@ fn finally_payload_identity() {
     );
     let (out, _) = evaluate(&killed, &text, "sink", Limits::default());
     assert_eq!(out.state, T13_KILLED, "{}", killed.to_text());
+    assert!(!permitted(&killed, &text, "sink"), "{}", killed.to_text());
+    // A check in the finalizer proves the write. After a write to a field of the parameter the
+    // permission holds again, but that is no proof.
+    let context = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
+    for (steps, expected) in [
+        (vec![G, Sink("sink")], EUM),
+        (vec![AliasWriteNumber, G, Sink("sink")], context),
+    ] {
+        let again = build(&[Alias, try_finally(vec![ReturnDoc], steps)], "sink");
+        let (out, _) = evaluate(&again, &text, "sink", Limits::default());
+        assert_eq!(out.state, expected, "{}", again.to_text());
+        assert!(permitted(&again, &text, "sink"), "{}", again.to_text());
+    }
 }
 
 const T13_KILLED: TaskState = TaskState::Resolved(ResolvedClass::StaticCandidate);
@@ -1322,7 +1451,7 @@ fn finally_budget_boundaries() {
     let p = policy::parse(ADMIN).unwrap();
     let cap = Limits::default().max_finally_contexts;
     assert_eq!(cap, 16);
-    proves(&wide(cap, 1, true), "sink");
+    holds(&wide(cap, 1, true), "sink");
     let over = build(&wide(cap + 1, 1, true), "sink");
     assert_eq!(
         must::analyze(&over, &p, Budget::default()).unwrap_err(),
@@ -1345,7 +1474,7 @@ fn finally_budget_boundaries() {
     );
     for depth in 1..=3 {
         for n in [2, 4, 8, 16] {
-            let f = proves(&wide(n, depth, true), "sink");
+            let f = holds(&wide(n, depth, true), "sink");
             let open = build(&wide(n, depth, false), "sink");
             let (out, eval) = evaluate(&open, ADMIN, "sink", Limits::default());
             eprintln!(
@@ -1397,7 +1526,7 @@ fn finally_failing_cleanup_overrides_return() {
 /// D342 item 2. The negative shape is T11's variant.
 #[test]
 fn finally_catch_finally_guard_shapes() {
-    proves(
+    holds(
         &[G, try_finally(vec![Work("work")], cleanup()), Sink("sink")],
         "sink",
     );
@@ -1512,7 +1641,8 @@ fn finally_retry_over_approx_cycle() {
 
 /// R4, precision half: the guarded variant of the cycle above, where the
 /// guard runs right before `break outer`. The oracle finds every path to
-/// S guarded. The resumed break keeps the value seen by the guard.
+/// S guarded. The resumed break keeps the value seen by the guard, and the
+/// permission for it reaches S.
 #[test]
 fn finally_retry_guarded_cycle() {
     let guarded = [
@@ -1530,12 +1660,13 @@ fn finally_retry_guarded_cycle() {
     assert_eq!(
         out,
         Outcome {
-            state: EUM,
+            state: lost(),
             notes: None,
         },
         "{}",
         f.to_text()
     );
+    proves(&checked_again(&guarded, "sink"), "sink");
     let p = policy::parse(ADMIN).unwrap();
     let a = must::analyze(&f, &p, Budget::default()).unwrap();
     let doc_at = |at: InstrRef, arg: usize| {
@@ -1597,7 +1728,7 @@ fn finally_nested_in_finalizer() {
             Sink("sink"),
         ]
     };
-    proves(&program(true), "sink");
+    holds(&program(true), "sink");
     let (notes, _) = candidate(&program(false), "sink");
     assert_eq!(notes, T_NESTED_NOTES);
 }
@@ -1793,6 +1924,10 @@ fn family() -> Vec<Case> {
     out
 }
 
+/// Measured counts of the family. Fewer means that the oracle checks less.
+const EUM_FLOOR: usize = 296;
+const PERMITTED_FLOOR: usize = 1_136;
+
 #[derive(Default, Debug)]
 struct Tally {
     cases: usize,
@@ -1802,9 +1937,12 @@ struct Tally {
     unreached: usize,
     oracle_unguarded: usize,
     oracle_guarded: usize,
+    /// The permission reaches the sink, with a proof or without one.
+    permitted: usize,
     false_eum: Vec<String>,
+    false_permitted: Vec<String>,
     infeasible: Vec<String>,
-    not_proven: Vec<String>,
+    not_permitted: Vec<String>,
     fail_cases: usize,
     fail_failure_edges: usize,
 }
@@ -1840,9 +1978,17 @@ fn run_family() -> (Tally, Vec<Outcome>) {
         } else {
             tally.oracle_guarded += 1;
         }
+        let permitted = permitted(&f, ADMIN, "sink");
+        if permitted {
+            tally.permitted += 1;
+            if unguarded || arrivals.is_empty() {
+                tally.false_permitted.push(case.name());
+            }
+        }
         match &out.state {
             TaskState::Resolved(ResolvedClass::EstablishedUnderModel) => {
                 tally.eum += 1;
+                assert!(permitted, "{}", case.name());
                 if unguarded || arrivals.is_empty() {
                     tally.false_eum.push(case.name());
                 }
@@ -1860,9 +2006,9 @@ fn run_family() -> (Tally, Vec<Outcome>) {
                 *tally.unknown.entry(format!("{other:?}")).or_default() += 1;
             }
         }
-        if !arrivals.is_empty() && !unguarded && out.state != EUM {
+        if !arrivals.is_empty() && !unguarded && !permitted {
             tally
-                .not_proven
+                .not_permitted
                 .push(format!("{} -> {:?}", case.name(), out.state));
         }
         outcomes.push(out);
@@ -1886,14 +2032,21 @@ fn finally_oracle_family() {
         "T17 fail override: {} cases, {} with a simulated cleanup failure edge",
         tally.fail_cases, tally.fail_failure_edges
     );
+    eprintln!("T17 permitted {}", tally.permitted);
     eprintln!("T17 false EUM {}", tally.false_eum.len());
     eprintln!("T17 infeasible witnesses {}", tally.infeasible.len());
-    eprintln!("T17 all-guarded not proven {}", tally.not_proven.len());
-    for case in &tally.not_proven {
-        eprintln!("  not proven: {case}");
+    eprintln!(
+        "T17 all-guarded not permitted {}",
+        tally.not_permitted.len()
+    );
+    for case in &tally.not_permitted {
+        eprintln!("  not permitted: {case}");
     }
     assert!(tally.cases >= 300);
+    // Neither list says anything unless the family has proofs and permissions.
+    assert!(tally.eum >= EUM_FLOOR && tally.permitted >= PERMITTED_FLOOR);
     assert_eq!(tally.false_eum, Vec::<String>::new());
+    assert_eq!(tally.false_permitted, Vec::<String>::new());
     assert_eq!(tally.infeasible, Vec::<String>::new());
     assert_eq!(tally.fail_cases, tally.fail_failure_edges);
     // R8: the family is repeatable in-process, witnesses included.
@@ -1998,11 +2151,9 @@ fn local_write_case(write: LocalWrite) {
         }
     };
     assert_eq!(x, expected, "{}", f.to_text());
-    let state = if matches!(write, LocalWrite::None) {
-        EUM
-    } else {
-        CANDIDATE
-    };
+    let kept = matches!(write, LocalWrite::None);
+    assert_eq!(permitted(&f, ADMIN, "sink"), kept, "{}", f.to_text());
+    let state = if kept { lost() } else { CANDIDATE };
     assert_eq!(
         evaluate(&f, ADMIN, "sink", Limits::default()).0.state,
         state,
@@ -2015,6 +2166,7 @@ fn local_write_case(write: LocalWrite) {
 fn finally_written_local_not_bypassed() {
     local_write_case(LocalWrite::None);
     local_write_case(LocalWrite::Direct);
+    proves(&[Alias, G, Sink("sink")], "sink");
 }
 
 #[test]
@@ -2199,13 +2351,15 @@ fn correlated_sites(project: bool, mutation: Mutation) {
             assert_eq!(effects.field_writes, written.collect());
         }
     }
-    // A non-pure non-guard may invalidate the live fact on a itself.
+    // A non-pure non-guard may invalidate the live fact on a itself, so it gives the same
+    // cause as the finalizer in between, but the permission does not reach the sink.
     // A fresh projection after a bump has no derivation at its new epoch.
     let expected = match (mutation, project) {
-        (Mutation::None, _) => EUM,
-        (Mutation::Opaque, false) => TaskState::Unknown(vec![UnknownCause::MayMutation]),
+        (Mutation::None, _) | (Mutation::Opaque, false) => lost(),
         _ => T13_KILLED,
     };
+    let kept = mutation == Mutation::None;
+    assert_eq!(permitted(&f, &text, "s1"), kept, "{}", f.to_text());
     for (name, state) in [("s1", expected), ("s2", CANDIDATE)] {
         assert_eq!(
             evaluate(&f, &text, name, Limits::default()).0.state,
@@ -2216,8 +2370,10 @@ fn correlated_sites(project: bool, mutation: Mutation) {
     }
 }
 
+/// The results of `make` are no known keys. The twin checks a parameter.
 #[test]
 fn finally_correlated_sites_bypass() {
+    proves(&[G, Sink("sink")], "sink");
     correlated_sites(false, Mutation::None);
 }
 

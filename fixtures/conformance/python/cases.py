@@ -5,12 +5,14 @@ from docflow.auth import require_publisher as ensure_publisher
 from docflow.store import db, publish
 
 
-def straight(user, doc):
+async def straight(user, doc_id):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     publish(doc)
 
 
-def both_arms(user, doc, urgent):
+async def both_arms(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     else:
@@ -18,7 +20,8 @@ def both_arms(user, doc, urgent):
     publish(doc)
 
 
-def alias(user, doc):
+async def alias(user, doc_id):
+    doc = await db.load_document(doc_id)
     target = doc
     require_publisher(user, doc)
     publish(target)
@@ -30,7 +33,8 @@ def stable_loop(user, doc, channels):
         publish(doc)
 
 
-def failure_exits(user, doc):
+async def failure_exits(user, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -38,12 +42,14 @@ def failure_exits(user, doc):
     publish(doc)
 
 
-def imported_check(user, doc):
+async def imported_check(user, doc_id):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     publish(doc)
 
 
-def sql_key(user, doc, status):
+async def sql_key(user, doc_id, status):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
 
@@ -54,23 +60,29 @@ async def loader_equal(user, doc_id, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource(user, doc, draft):
+async def wrong_resource(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, draft)
     publish(doc)
 
 
-def wrong_principal(user, doc, reviewer):
+async def wrong_principal(user, doc_id, reviewer):
+    doc = await db.load_document(doc_id)
     require_publisher(reviewer, doc)
     publish(doc)
 
 
-def one_arm(user, doc, urgent):
+async def one_arm(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     publish(doc)
 
 
-def rebound(user, doc, draft):
+async def rebound(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     doc = draft
     publish(doc)
@@ -83,7 +95,8 @@ def loop_rebound(user, doc, queue):
         doc = item
 
 
-def failure_swallowed(user, doc):
+async def failure_swallowed(user, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -91,7 +104,8 @@ def failure_swallowed(user, doc):
     publish(doc)
 
 
-def sql_wrong_key(user, doc, status, target_id):
+async def sql_wrong_key(user, doc_id, status, target_id):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
 
@@ -103,18 +117,22 @@ async def loader_other(user, doc_id, other_id, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def dynamic_call(user, doc, checks, kind):
+async def dynamic_call(user, doc_id, checks, kind):
+    doc = await db.load_document(doc_id)
     checks[kind](user, doc)
     publish(doc)
 
 
-def shadowed_check(user, doc, hooks):
+async def shadowed_check(user, doc_id, hooks):
+    doc = await db.load_document(doc_id)
     require_publisher = hooks.lookup("publisher")
     require_publisher(user, doc)
     publish(doc)
 
 
-def distinct_join(user, doc, draft, use_draft):
+async def distinct_join(user, doc_id, draft_id, use_draft):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if use_draft:
         require_publisher(user, draft)
         target = draft
@@ -124,6 +142,7 @@ def distinct_join(user, doc, draft, use_draft):
     publish(target)
 
 
-def sql_nonliteral(user, doc, status, statement):
+async def sql_nonliteral(user, doc_id, status, statement):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute(statement, [status, doc.id])

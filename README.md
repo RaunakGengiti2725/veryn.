@@ -1,8 +1,12 @@
 # veryn.
 
-**Public preview.** veryn. compares two versions of a project and reports which authorization checks still hold under your policy, which protections an edit may have removed, and what it could not analyze.
+**Public preview.** veryn. looks for edits, for example from a coding agent, that drop a permission check, and it lists what it could not decide. It reads source code on your computer and calls no language model.
 
-Deep checks need a `policy.toml` file. Findings on real code are still often false alarms. Python support is experimental. **Unknown is never a pass.** Known limits and assumptions are listed in [docs/limits.md](docs/limits.md). Read them before relying on a report.
+![One handler, updateWorkspace, has two recorded guard sites and one Established operation. A warning says the scan is incomplete.](crates/veryn-render/authorization-map.png)
+
+`veryn view` draws this map from a saved report. Green means that the check was established under your policy. The notice says that the scan was incomplete.
+
+Deep checks need a `policy.toml` file. **Unknown is never a pass.** Known limits and assumptions are listed in [docs/limits.md](docs/limits.md). Read them before relying on a report.
 
 ## Use veryn. with a coding agent
 
@@ -15,15 +19,41 @@ $ cd "veryn."
 
 1. **Install** from the checkout with `cargo +1.100.1 install --locked --path crates/veryn-cli`. Make sure Cargo’s bin directory is on your `PATH`.
 2. **Get feedback on edits.** In the project that contains your policy, run `veryn hooks init claude`. It creates project hooks for Claude Code. If settings already exist, [merge the printed entries](docs/hooks.md#set-up-claude-code).
-3. **Review a change.** Run `veryn review --for-agent diff.json` to turn a saved comparison into a [review brief](docs/review.md). Create the input with `veryn diff base head --format json > diff.json`, where `base` and `head` are two project directories. Exit code 3 still produces a report.
+3. **Review a change.** Run `veryn review --for-agent diff.json` to turn a saved comparison into a [review brief](docs/review.md). Create the input with `veryn diff base head --format json > diff.json`, where `base` and `head` are two project directories. Exit code 3 still produces a report. In a Git repository, `veryn check --for-agent` compares your edits with `HEAD` in one step. If there are none, it compares with the default branch: the first that exists of `origin/HEAD`, `origin/main`, `origin/master`, `main` and `master`. It exits with 0 only if nothing needs attention and nothing was left undecided, so another exit code is normal on real projects.
+
+[SKILL.md](SKILL.md) tells a coding agent when to run veryn. and how to read the answer.
+
+## What it catches, and what it does not catch yet
+
+**It catches**, in TypeScript handlers it can read and under a policy you write:
+
+- **A weaker check.** A login check stands where the policy asks for permission on the row ([example](fixtures/ts/f01_login_vs_admin/src/workspace.ts)).
+- **A check missing on one path.** One branch checks permission and the other does not ([example](fixtures/ts/f03_twin/src/workspace.ts)).
+- **A check on the wrong row.** The code checks one workspace and updates another ([example](fixtures/ts/fwr_wrong_row/src/workspace.ts)), or loads a new one after the check ([example](fixtures/ts/f02_reassign_invalidates/src/workspace.ts)).
+
+Separately, `veryn links <dir>` lists HTTP calls for which it found no matching route. It needs no policy. See [what it recognizes](docs/links.md).
+
+**It does not catch yet:**
+
+- **Anything without a policy.** You name the guards, the tables and the calls that matter. Without that, you get an inventory and no checks.
+- **Most ordinary handlers.** In this preview a check is established only in simple forms, such as a handler that gets the user as its own parameter. Expect Unknown for most others.
+- **Another guard after the check.** If a second guard runs between the check of a loaded row and the write, as in `admin(user, row)`, `login(user)`, `save(row)`, the answer is Unknown. Put the check of the row last, directly before the write.
+- **A loaded row with an awaited check.** In TSX, JavaScript and Python, the answer is Unknown if the handler loads a row and then awaits the check, as in `await admin(user, row)`. A guard that needs no `await` avoids this.
+- **Its own mistakes.** On real code, findings are still often false alarms. veryn. can also report a check as established when it does not hold.
+- **Calls it does not recognize.** Such a call can be missing from the report. An empty list does not mean that every call was checked.
+- **Checks outside the handler.** A handler that relies on middleware or on rules in the database can get a false alarm.
+- **Most code that is not TypeScript.** TSX and JavaScript support is limited and Python is experimental. In 15 other languages, matched calls are listed as Unknown.
+- **Deploy order.** It does not check whether old and new versions of your services work together during a rollout.
+
+## Why parsed, and not drawn by a model
+
+The connections in the report come from parsed source code. No model draws them, so the same input gives the same picture. Import connections are read for TypeScript, JavaScript, Python, Rust and Go. Most imports that veryn. cannot settle are counted as unknown and get no line. Some forms are not counted at all; see [the limits](docs/limits.md). A missing line therefore does not mean that nothing depends on a file. The page contains excerpts of your source code, so look at it before you share it.
 
 ## The 30-second demo
 
 An AI-style edit swaps a permission check. In the base, the `else` branch of `updateWorkspace` calls `requireWorkspaceAdmin(user, ws)` before writing to the database. In the head, the same branch calls `requireLogin(user)` instead. The edited function still looks guarded.
 
-![One handler, updateWorkspace, has two recorded guard sites and one Established operation. A warning says the scan is incomplete.](crates/veryn-render/authorization-map.png)
-
-This map shows the base project analyzed with veryn. at `781d6fb`. To make your own, run `veryn analyze <dir> --coverage --format json > report.json`, then `veryn view report.json --out map.html`.
+The [map at the top](#veryn) shows the base project analyzed with veryn. at `781d6fb`. To make your own, run `veryn analyze <dir> --coverage --format json > report.json`, then `veryn view report.json --out map.html`.
 
 <!-- veryn:demo:source:begin -->
 ```diff
@@ -69,6 +99,8 @@ Exit status: `3`
 ## What it just did
 
 veryn. analyzed each directory on its own, from scratch, under the `policy.toml` in that directory. The policy names the entry point (`updateWorkspace`), the guards (`requireServiceWrite`, `requireWorkspaceAdmin`, `requireLogin`) and what each one establishes, and the sensitive call (`db.query` with an `UPDATE` on `workspaces`). Here both policies are identical. For the sensitive call, the policy requires `Allowed(user, update, workspace)` on every path that reaches it.
+
+The policy also says that the first parameter, `user`, is the signed-in user. veryn. does not check that callers pass the right one.
 
 The `lost` line is the finding. At `src/workspace.ts:9:9`, the `db.query` call, the requirement went from `EstablishedUnderModel` in the base to `StaticCandidate` in the head:
 
@@ -116,12 +148,13 @@ Prebuilt binaries, when published, are on the [releases page](https://github.com
 
 ## Honest limits
 
-- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row from a declared loader is not linked to the key that it was loaded with, so a check of the row does not cover a write by that key. Those obligations stay Unknown.
+- Deep analysis covers TypeScript, JavaScript, TSX and Python, each only for a project with policy.toml. On JavaScript and TSX, a guard defined in a JavaScript or TSX file of the analyzed project does not bind yet; on Python, a relatively imported guard is not modeled; on all three, a row from a declared loader is not linked to the key that it was loaded with, so a check of the row does not cover a write by that key. Those obligations stay Unknown. In all four languages, a check before a loop does not cover a write inside the loop, so that write is Unknown too.
 - Without a policy, veryn. reports an inventory and says `no policy`; zero matches then tell you nothing.
 - veryn. parses 19 pinned grammars. The other 15 pinned grammars are syntax-only, and so are the four deep-analysis languages outside that analysis: each sensitive call the policy matches there is reported as `Unknown(UnsupportedLanguage)`. Syntax matches use names and do not resolve scope, and a nearby guard is a hint, not evidence. A file with no grammar stays visible and makes the inventory incomplete.
-- There is no Git integration yet. `veryn diff` compares two directories; check out each revision into its own directory.
+- Only `veryn check` reads Git revisions. `veryn diff` compares two directories.
 - Agent hook adapters ([docs/hooks.md](docs/hooks.md)) give advisory context only and do not approve or block edits. The [Claude Code example](docs/hooks.md#claude-code-hook-transcript) uses local events. Cursor and Codex hooks have not yet been tested live.
 - Unknown is never a pass. A skipped, unsupported or incomplete check is reported as such.
+- A handler that loads a row and then checks `request.user` is `Unknown`, also when it is correct, because other code can change the request while the handler waits. [docs/limits.md](docs/limits.md) shows the forms that are established.
 - veryn. never calls code safe, secure, verified or proven; it reports what one analysis, under one policy and one model, could establish.
 - [docs/limits.md](docs/limits.md) lists every Unknown cause, when it appears and what you can change.
 
@@ -143,44 +176,46 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 | tree-sitter/dart | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/elixir | coverage only | 0 | 0 | 0 | 20 |
 | tree-sitter/go | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/java | coverage only | 8 | 12 | 0 | 0 |
-| tree-sitter/javascript | all passed | 20 | 0 | 0 | 0 |
+| tree-sitter/java | coverage only | 0 | 20 | 0 | 0 |
+| tree-sitter/javascript | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
 | tree-sitter/kotlin | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/lua | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/php | coverage only | 0 | 20 | 0 | 0 |
-| tree-sitter/python | all passed | 20 | 0 | 0 | 0 |
+| tree-sitter/python | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
 | tree-sitter/ruby | coverage only | 0 | 18 | 2 | 0 |
 | tree-sitter/rust | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/scala | coverage only | 0 | 20 | 0 | 0 |
 | tree-sitter/swift | coverage only | 0 | 0 | 0 | 20 |
-| tree-sitter/tsx | all passed | 20 | 0 | 0 | 0 |
-| tree-sitter/typescript | all passed | 20 | 0 | 0 | 0 |
-| oxc/typescript | all passed | 20 | 0 | 0 | 0 |
+| tree-sitter/tsx | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
+| tree-sitter/typescript | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
+| oxc/typescript | all but stable_loop and loop_rebound | 18 | 2 | 0 | 0 |
 
-all passed: every conformance scenario passed for this route in the test harness. coverage only: at least one scenario did not pass.
+all passed: every conformance scenario passed for this route in the test harness. all but stable_loop and loop_rebound: every other scenario passed, but one check before a loop does not establish a write in every round of it (stable_loop is Unknown), and its wrong twin loop_rebound counts only together with it. coverage only: at least one other scenario did not pass.
+
+The matrix tests the shared analysis in the test harness, with a test policy. It is no statement about `veryn analyze`, which can answer Unknown for the same file. For TSX, JavaScript and Python the command line needs guards and sinks with `lang` and `module`. With such a policy it gives the expected answer for 19 of 20 in typescript, 10 of 20 in tsx, 10 of 20 in javascript, 9 of 20 in python. It establishes none of the wrong examples, but in TSX, JavaScript and Python it reports seven of them as Unknown and not as a finding. For Java it checks no permission. See [each scenario that differs](fixtures/conformance/README.md#command-line).
 
 | Scenario | tree-sitter/bash | tree-sitter/c | tree-sitter/cpp | tree-sitter/csharp | tree-sitter/dart | tree-sitter/elixir | tree-sitter/go | tree-sitter/java | tree-sitter/javascript | tree-sitter/kotlin | tree-sitter/lua | tree-sitter/php | tree-sitter/python | tree-sitter/ruby | tree-sitter/rust | tree-sitter/scala | tree-sitter/swift | tree-sitter/tsx | tree-sitter/typescript | oxc/typescript |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| alias | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| both_arms | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| distinct_join | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| alias | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| both_arms | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| distinct_join | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | dynamic_call | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | failure_exits | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | failure_swallowed | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | imported_check | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | loader_equal | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | loader_other | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| loop_rebound | - | F | F | F | F | - | F | F | P | F | F | F | P | U | F | F | - | P | P | P |
-| one_arm | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| rebound | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| loop_rebound | - | F | F | F | F | - | F | F | F | F | F | F | F | U | F | F | - | F | F | F |
+| one_arm | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| rebound | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | shadowed_check | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_key | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_nonliteral | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 | sql_wrong_key | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
-| stable_loop | - | F | F | F | F | - | F | F | P | F | F | F | P | U | F | F | - | P | P | P |
-| straight | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| wrong_principal | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
-| wrong_resource | - | F | F | F | F | - | F | P | P | F | F | F | P | F | F | F | - | P | P | P |
+| stable_loop | - | F | F | F | F | - | F | F | F | F | F | F | F | U | F | F | - | F | F | F |
+| straight | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| wrong_principal | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
+| wrong_resource | - | F | F | F | F | - | F | F | P | F | F | F | P | F | F | F | - | P | P | P |
 
 P = passed, F = failed, U = unsupported, - = not run.
 Blockers for every cell that did not pass: docs/conformance-blockers.md

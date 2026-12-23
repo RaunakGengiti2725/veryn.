@@ -5,12 +5,14 @@ from docflow.auth import require_publisher as ensure_publisher
 from docflow.store import db, publish
 
 
-def straight_c0(user, doc):
+async def straight_c0(user, doc_id):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     publish(doc)
 
 
-def both_arms_c0(user, doc, urgent):
+async def both_arms_c0(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     else:
@@ -18,7 +20,8 @@ def both_arms_c0(user, doc, urgent):
     publish(doc)
 
 
-def alias_c0(user, doc):
+async def alias_c0(user, doc_id):
+    doc = await db.load_document(doc_id)
     target = doc
     require_publisher(user, doc)
     publish(target)
@@ -30,7 +33,8 @@ def stable_loop_c0(user, doc, channels):
         publish(doc)
 
 
-def failure_exits_c0(user, doc):
+async def failure_exits_c0(user, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -38,12 +42,14 @@ def failure_exits_c0(user, doc):
     publish(doc)
 
 
-def imported_check_c0(user, doc):
+async def imported_check_c0(user, doc_id):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     publish(doc)
 
 
-def sql_key_c0(user, doc, status):
+async def sql_key_c0(user, doc_id, status):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
 
@@ -54,23 +60,29 @@ async def loader_equal_c0(user, doc_id, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource_c0(user, doc, draft):
+async def wrong_resource_c0(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, draft)
     publish(doc)
 
 
-def wrong_principal_c0(user, doc, reviewer):
+async def wrong_principal_c0(user, doc_id, reviewer):
+    doc = await db.load_document(doc_id)
     require_publisher(reviewer, doc)
     publish(doc)
 
 
-def one_arm_c0(user, doc, urgent):
+async def one_arm_c0(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     publish(doc)
 
 
-def rebound_c0(user, doc, draft):
+async def rebound_c0(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     doc = draft
     publish(doc)
@@ -83,7 +95,8 @@ def loop_rebound_c0(user, doc, queue):
         doc = item
 
 
-def failure_swallowed_c0(user, doc):
+async def failure_swallowed_c0(user, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -91,7 +104,8 @@ def failure_swallowed_c0(user, doc):
     publish(doc)
 
 
-def sql_wrong_key_c0(user, doc, status, target_id):
+async def sql_wrong_key_c0(user, doc_id, status, target_id):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
 
@@ -103,18 +117,22 @@ async def loader_other_c0(user, doc_id, other_id, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def dynamic_call_c0(user, doc, checks, kind):
+async def dynamic_call_c0(user, doc_id, checks, kind):
+    doc = await db.load_document(doc_id)
     checks[kind](user, doc)
     publish(doc)
 
 
-def shadowed_check_c0(user, doc, hooks):
+async def shadowed_check_c0(user, doc_id, hooks):
+    doc = await db.load_document(doc_id)
     require_publisher = hooks.lookup("publisher")
     require_publisher(user, doc)
     publish(doc)
 
 
-def distinct_join_c0(user, doc, draft, use_draft):
+async def distinct_join_c0(user, doc_id, draft_id, use_draft):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if use_draft:
         require_publisher(user, draft)
         target = draft
@@ -124,18 +142,21 @@ def distinct_join_c0(user, doc, draft, use_draft):
     publish(target)
 
 
-def sql_nonliteral_c0(user, doc, status, statement):
+async def sql_nonliteral_c0(user, doc_id, status, statement):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute(statement, [status, doc.id])
 
 
-def straight_c1(user, doc):
+async def straight_c1(user, doc_id):
+    doc = await db.load_document(doc_id)
     if True:
         require_publisher(user, doc)
         publish(doc)
 
 
-def both_arms_c1(user, doc, urgent):
+async def both_arms_c1(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if True:
         if urgent:
             require_publisher(user, doc)
@@ -144,7 +165,8 @@ def both_arms_c1(user, doc, urgent):
         publish(doc)
 
 
-def alias_c1(user, doc):
+async def alias_c1(user, doc_id):
+    doc = await db.load_document(doc_id)
     if True:
         target = doc
         require_publisher(user, doc)
@@ -158,7 +180,8 @@ def stable_loop_c1(user, doc, channels):
             publish(doc)
 
 
-def failure_exits_c1(user, doc):
+async def failure_exits_c1(user, doc_id):
+    doc = await db.load_document(doc_id)
     if True:
         try:
             require_publisher(user, doc)
@@ -167,45 +190,53 @@ def failure_exits_c1(user, doc):
         publish(doc)
 
 
-def imported_check_c1(user, doc):
+async def imported_check_c1(user, doc_id):
+    doc = await db.load_document(doc_id)
     if True:
         ensure_publisher(user, doc)
         publish(doc)
 
 
-def sql_key_c1(user, doc, status):
+async def sql_key_c1(user, doc_id, status):
+    doc = await db.load_document(doc_id)
     if True:
         require_publisher(user, doc)
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
 
 
 async def loader_equal_c1(user, doc_id, status):
+    doc = await db.load_document(doc_id)
     if True:
-        doc = await db.load_document(doc_id)
         require_publisher(user, doc)
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource_c1(user, doc, draft):
+async def wrong_resource_c1(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if True:
         require_publisher(user, draft)
         publish(doc)
 
 
-def wrong_principal_c1(user, doc, reviewer):
+async def wrong_principal_c1(user, doc_id, reviewer):
+    doc = await db.load_document(doc_id)
     if True:
         require_publisher(reviewer, doc)
         publish(doc)
 
 
-def one_arm_c1(user, doc, urgent):
+async def one_arm_c1(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if True:
         if urgent:
             require_publisher(user, doc)
         publish(doc)
 
 
-def rebound_c1(user, doc, draft):
+async def rebound_c1(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if True:
         require_publisher(user, doc)
         doc = draft
@@ -220,7 +251,8 @@ def loop_rebound_c1(user, doc, queue):
             doc = item
 
 
-def failure_swallowed_c1(user, doc):
+async def failure_swallowed_c1(user, doc_id):
+    doc = await db.load_document(doc_id)
     if True:
         try:
             require_publisher(user, doc)
@@ -229,34 +261,39 @@ def failure_swallowed_c1(user, doc):
         publish(doc)
 
 
-def sql_wrong_key_c1(user, doc, status, target_id):
+async def sql_wrong_key_c1(user, doc_id, status, target_id):
+    doc = await db.load_document(doc_id)
     if True:
         require_publisher(user, doc)
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
 
 
 async def loader_other_c1(user, doc_id, other_id, status):
+    doc = await db.load_document(doc_id)
+    other = await db.load_document(other_id)
     if True:
-        doc = await db.load_document(doc_id)
-        other = await db.load_document(other_id)
         require_publisher(user, doc)
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def dynamic_call_c1(user, doc, checks, kind):
+async def dynamic_call_c1(user, doc_id, checks, kind):
+    doc = await db.load_document(doc_id)
     if True:
         checks[kind](user, doc)
         publish(doc)
 
 
-def shadowed_check_c1(user, doc, hooks):
+async def shadowed_check_c1(user, doc_id, hooks):
+    doc = await db.load_document(doc_id)
     if True:
         require_publisher = hooks.lookup("publisher")
         require_publisher(user, doc)
         publish(doc)
 
 
-def distinct_join_c1(user, doc, draft, use_draft):
+async def distinct_join_c1(user, doc_id, draft_id, use_draft):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if True:
         if use_draft:
             require_publisher(user, draft)
@@ -267,19 +304,22 @@ def distinct_join_c1(user, doc, draft, use_draft):
         publish(target)
 
 
-def sql_nonliteral_c1(user, doc, status, statement):
+async def sql_nonliteral_c1(user, doc_id, status, statement):
+    doc = await db.load_document(doc_id)
     if True:
         require_publisher(user, doc)
         db.execute(statement, [status, doc.id])
 
 
-def straight_c2(user, doc, flag):
+async def straight_c2(user, doc_id, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         require_publisher(user, doc)
         publish(doc)
 
 
-def both_arms_c2(user, doc, urgent, flag):
+async def both_arms_c2(user, doc_id, urgent, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         if urgent:
             require_publisher(user, doc)
@@ -288,7 +328,8 @@ def both_arms_c2(user, doc, urgent, flag):
         publish(doc)
 
 
-def alias_c2(user, doc, flag):
+async def alias_c2(user, doc_id, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         target = doc
         require_publisher(user, doc)
@@ -302,7 +343,8 @@ def stable_loop_c2(user, doc, channels, flag):
             publish(doc)
 
 
-def failure_exits_c2(user, doc, flag):
+async def failure_exits_c2(user, doc_id, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         try:
             require_publisher(user, doc)
@@ -311,45 +353,53 @@ def failure_exits_c2(user, doc, flag):
         publish(doc)
 
 
-def imported_check_c2(user, doc, flag):
+async def imported_check_c2(user, doc_id, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         ensure_publisher(user, doc)
         publish(doc)
 
 
-def sql_key_c2(user, doc, status, flag):
+async def sql_key_c2(user, doc_id, status, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         require_publisher(user, doc)
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
 
 
 async def loader_equal_c2(user, doc_id, status, flag):
+    doc = await db.load_document(doc_id)
     if flag:
-        doc = await db.load_document(doc_id)
         require_publisher(user, doc)
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource_c2(user, doc, draft, flag):
+async def wrong_resource_c2(user, doc_id, draft_id, flag):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if flag:
         require_publisher(user, draft)
         publish(doc)
 
 
-def wrong_principal_c2(user, doc, reviewer, flag):
+async def wrong_principal_c2(user, doc_id, reviewer, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         require_publisher(reviewer, doc)
         publish(doc)
 
 
-def one_arm_c2(user, doc, urgent, flag):
+async def one_arm_c2(user, doc_id, urgent, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         if urgent:
             require_publisher(user, doc)
         publish(doc)
 
 
-def rebound_c2(user, doc, draft, flag):
+async def rebound_c2(user, doc_id, draft_id, flag):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if flag:
         require_publisher(user, doc)
         doc = draft
@@ -364,7 +414,8 @@ def loop_rebound_c2(user, doc, queue, flag):
             doc = item
 
 
-def failure_swallowed_c2(user, doc, flag):
+async def failure_swallowed_c2(user, doc_id, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         try:
             require_publisher(user, doc)
@@ -373,34 +424,39 @@ def failure_swallowed_c2(user, doc, flag):
         publish(doc)
 
 
-def sql_wrong_key_c2(user, doc, status, target_id, flag):
+async def sql_wrong_key_c2(user, doc_id, status, target_id, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         require_publisher(user, doc)
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
 
 
 async def loader_other_c2(user, doc_id, other_id, status, flag):
+    doc = await db.load_document(doc_id)
+    other = await db.load_document(other_id)
     if flag:
-        doc = await db.load_document(doc_id)
-        other = await db.load_document(other_id)
         require_publisher(user, doc)
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def dynamic_call_c2(user, doc, checks, kind, flag):
+async def dynamic_call_c2(user, doc_id, checks, kind, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         checks[kind](user, doc)
         publish(doc)
 
 
-def shadowed_check_c2(user, doc, hooks, flag):
+async def shadowed_check_c2(user, doc_id, hooks, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         require_publisher = hooks.lookup("publisher")
         require_publisher(user, doc)
         publish(doc)
 
 
-def distinct_join_c2(user, doc, draft, use_draft, flag):
+async def distinct_join_c2(user, doc_id, draft_id, use_draft, flag):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if flag:
         if use_draft:
             require_publisher(user, draft)
@@ -411,22 +467,25 @@ def distinct_join_c2(user, doc, draft, use_draft, flag):
         publish(target)
 
 
-def sql_nonliteral_c2(user, doc, status, statement, flag):
+async def sql_nonliteral_c2(user, doc_id, status, statement, flag):
+    doc = await db.load_document(doc_id)
     if flag:
         require_publisher(user, doc)
         db.execute(statement, [status, doc.id])
 
 
-def straight_c3(user, doc, skip):
+async def straight_c3(user, doc_id, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     publish(doc)
 
 
-def both_arms_c3(user, doc, urgent, skip):
+async def both_arms_c3(user, doc_id, urgent, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     else:
@@ -434,9 +493,10 @@ def both_arms_c3(user, doc, urgent, skip):
     publish(doc)
 
 
-def alias_c3(user, doc, skip):
+async def alias_c3(user, doc_id, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     target = doc
     require_publisher(user, doc)
     publish(target)
@@ -450,9 +510,10 @@ def stable_loop_c3(user, doc, channels, skip):
         publish(doc)
 
 
-def failure_exits_c3(user, doc, skip):
+async def failure_exits_c3(user, doc_id, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -460,16 +521,18 @@ def failure_exits_c3(user, doc, skip):
     publish(doc)
 
 
-def imported_check_c3(user, doc, skip):
+async def imported_check_c3(user, doc_id, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     publish(doc)
 
 
-def sql_key_c3(user, doc, status, skip):
+async def sql_key_c3(user, doc_id, status, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
 
@@ -482,31 +545,37 @@ async def loader_equal_c3(user, doc_id, status, skip):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource_c3(user, doc, draft, skip):
+async def wrong_resource_c3(user, doc_id, draft_id, skip):
     if skip:
         return
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, draft)
     publish(doc)
 
 
-def wrong_principal_c3(user, doc, reviewer, skip):
+async def wrong_principal_c3(user, doc_id, reviewer, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     require_publisher(reviewer, doc)
     publish(doc)
 
 
-def one_arm_c3(user, doc, urgent, skip):
+async def one_arm_c3(user, doc_id, urgent, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     publish(doc)
 
 
-def rebound_c3(user, doc, draft, skip):
+async def rebound_c3(user, doc_id, draft_id, skip):
     if skip:
         return
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     doc = draft
     publish(doc)
@@ -521,9 +590,10 @@ def loop_rebound_c3(user, doc, queue, skip):
         doc = item
 
 
-def failure_swallowed_c3(user, doc, skip):
+async def failure_swallowed_c3(user, doc_id, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -531,9 +601,10 @@ def failure_swallowed_c3(user, doc, skip):
     publish(doc)
 
 
-def sql_wrong_key_c3(user, doc, status, target_id, skip):
+async def sql_wrong_key_c3(user, doc_id, status, target_id, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
 
@@ -547,24 +618,28 @@ async def loader_other_c3(user, doc_id, other_id, status, skip):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def dynamic_call_c3(user, doc, checks, kind, skip):
+async def dynamic_call_c3(user, doc_id, checks, kind, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     checks[kind](user, doc)
     publish(doc)
 
 
-def shadowed_check_c3(user, doc, hooks, skip):
+async def shadowed_check_c3(user, doc_id, hooks, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     require_publisher = hooks.lookup("publisher")
     require_publisher(user, doc)
     publish(doc)
 
 
-def distinct_join_c3(user, doc, draft, use_draft, skip):
+async def distinct_join_c3(user, doc_id, draft_id, use_draft, skip):
     if skip:
         return
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if use_draft:
         require_publisher(user, draft)
         target = draft
@@ -574,20 +649,23 @@ def distinct_join_c3(user, doc, draft, use_draft, skip):
     publish(target)
 
 
-def sql_nonliteral_c3(user, doc, status, statement, skip):
+async def sql_nonliteral_c3(user, doc_id, status, statement, skip):
     if skip:
         return
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute(statement, [status, doc.id])
 
 
-def straight_c4(user, doc):
+async def straight_c4(user, doc_id):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     target = doc
     publish(target)
 
 
-def both_arms_c4(user, doc, urgent):
+async def both_arms_c4(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     else:
@@ -596,7 +674,8 @@ def both_arms_c4(user, doc, urgent):
     publish(target)
 
 
-def alias_c4(user, doc):
+async def alias_c4(user, doc_id):
+    doc = await db.load_document(doc_id)
     first = doc
     require_publisher(user, doc)
     target = first
@@ -610,7 +689,8 @@ def stable_loop_c4(user, doc, channels):
         publish(target)
 
 
-def failure_exits_c4(user, doc):
+async def failure_exits_c4(user, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -619,32 +699,39 @@ def failure_exits_c4(user, doc):
     publish(target)
 
 
-def imported_check_c4(user, doc):
+async def imported_check_c4(user, doc_id):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     target = doc
     publish(target)
 
 
-def wrong_resource_c4(user, doc, draft):
+async def wrong_resource_c4(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, draft)
     target = doc
     publish(target)
 
 
-def wrong_principal_c4(user, doc, reviewer):
+async def wrong_principal_c4(user, doc_id, reviewer):
+    doc = await db.load_document(doc_id)
     require_publisher(reviewer, doc)
     target = doc
     publish(target)
 
 
-def one_arm_c4(user, doc, urgent):
+async def one_arm_c4(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     target = doc
     publish(target)
 
 
-def rebound_c4(user, doc, draft):
+async def rebound_c4(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     doc = draft
     target = doc
@@ -659,7 +746,8 @@ def loop_rebound_c4(user, doc, queue):
         doc = item
 
 
-def failure_swallowed_c4(user, doc):
+async def failure_swallowed_c4(user, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -668,20 +756,23 @@ def failure_swallowed_c4(user, doc):
     publish(target)
 
 
-def dynamic_call_c4(user, doc, checks, kind):
+async def dynamic_call_c4(user, doc_id, checks, kind):
+    doc = await db.load_document(doc_id)
     checks[kind](user, doc)
     target = doc
     publish(target)
 
 
-def shadowed_check_c4(user, doc, hooks):
+async def shadowed_check_c4(user, doc_id, hooks):
+    doc = await db.load_document(doc_id)
     require_publisher = hooks.lookup("publisher")
     require_publisher(user, doc)
     target = doc
     publish(target)
 
 
-def both_arms_c5(user, doc, urgent, channels):
+async def both_arms_c5(user, doc_id, urgent, channels):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     else:
@@ -690,14 +781,16 @@ def both_arms_c5(user, doc, urgent, channels):
         publish(doc)
 
 
-def alias_c5(user, doc, channels):
+async def alias_c5(user, doc_id, channels):
+    doc = await db.load_document(doc_id)
     target = doc
     require_publisher(user, doc)
     for _channel in channels:
         publish(target)
 
 
-def failure_exits_c5(user, doc, channels):
+async def failure_exits_c5(user, doc_id, channels):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -706,13 +799,15 @@ def failure_exits_c5(user, doc, channels):
         publish(doc)
 
 
-def imported_check_c5(user, doc, channels):
+async def imported_check_c5(user, doc_id, channels):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     for _channel in channels:
         publish(doc)
 
 
-def sql_key_c5(user, doc, status, channels):
+async def sql_key_c5(user, doc_id, status, channels):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     for _channel in channels:
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
@@ -725,33 +820,40 @@ async def loader_equal_c5(user, doc_id, status, channels):
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource_c5(user, doc, draft, channels):
+async def wrong_resource_c5(user, doc_id, draft_id, channels):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, draft)
     for _channel in channels:
         publish(doc)
 
 
-def wrong_principal_c5(user, doc, reviewer, channels):
+async def wrong_principal_c5(user, doc_id, reviewer, channels):
+    doc = await db.load_document(doc_id)
     require_publisher(reviewer, doc)
     for _channel in channels:
         publish(doc)
 
 
-def one_arm_c5(user, doc, urgent, channels):
+async def one_arm_c5(user, doc_id, urgent, channels):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     for _channel in channels:
         publish(doc)
 
 
-def rebound_c5(user, doc, draft, channels):
+async def rebound_c5(user, doc_id, draft_id, channels):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     doc = draft
     for _channel in channels:
         publish(doc)
 
 
-def failure_swallowed_c5(user, doc, channels):
+async def failure_swallowed_c5(user, doc_id, channels):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -760,7 +862,8 @@ def failure_swallowed_c5(user, doc, channels):
         publish(doc)
 
 
-def sql_wrong_key_c5(user, doc, status, target_id, channels):
+async def sql_wrong_key_c5(user, doc_id, status, target_id, channels):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     for _channel in channels:
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
@@ -774,20 +877,24 @@ async def loader_other_c5(user, doc_id, other_id, status, channels):
         db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def dynamic_call_c5(user, doc, checks, kind, channels):
+async def dynamic_call_c5(user, doc_id, checks, kind, channels):
+    doc = await db.load_document(doc_id)
     checks[kind](user, doc)
     for _channel in channels:
         publish(doc)
 
 
-def shadowed_check_c5(user, doc, hooks, channels):
+async def shadowed_check_c5(user, doc_id, hooks, channels):
+    doc = await db.load_document(doc_id)
     require_publisher = hooks.lookup("publisher")
     require_publisher(user, doc)
     for _channel in channels:
         publish(doc)
 
 
-def distinct_join_c5(user, doc, draft, use_draft, channels):
+async def distinct_join_c5(user, doc_id, draft_id, use_draft, channels):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if use_draft:
         require_publisher(user, draft)
         target = draft
@@ -798,13 +905,15 @@ def distinct_join_c5(user, doc, draft, use_draft, channels):
         publish(target)
 
 
-def sql_nonliteral_c5(user, doc, status, statement, channels):
+async def sql_nonliteral_c5(user, doc_id, status, statement, channels):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     for _channel in channels:
         db.execute(statement, [status, doc.id])
 
 
-def both_arms_c6(user, doc, urgent):
+async def both_arms_c6(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         ensure_publisher(user, doc)
     else:
@@ -812,13 +921,15 @@ def both_arms_c6(user, doc, urgent):
     publish(doc)
 
 
-def alias_c6(user, doc):
+async def alias_c6(user, doc_id):
+    doc = await db.load_document(doc_id)
     target = doc
     ensure_publisher(user, doc)
     publish(target)
 
 
-def failure_exits_c6(user, doc):
+async def failure_exits_c6(user, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         ensure_publisher(user, doc)
     except AccessDenied:
@@ -826,7 +937,8 @@ def failure_exits_c6(user, doc):
     publish(doc)
 
 
-def sql_key_c6(user, doc, status):
+async def sql_key_c6(user, doc_id, status):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
 
@@ -837,23 +949,29 @@ async def loader_equal_c6(user, doc_id, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource_c6(user, doc, draft):
+async def wrong_resource_c6(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, draft)
     publish(doc)
 
 
-def wrong_principal_c6(user, doc, reviewer):
+async def wrong_principal_c6(user, doc_id, reviewer):
+    doc = await db.load_document(doc_id)
     ensure_publisher(reviewer, doc)
     publish(doc)
 
 
-def one_arm_c6(user, doc, urgent):
+async def one_arm_c6(user, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         ensure_publisher(user, doc)
     publish(doc)
 
 
-def rebound_c6(user, doc, draft):
+async def rebound_c6(user, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     doc = draft
     publish(doc)
@@ -866,7 +984,8 @@ def loop_rebound_c6(user, doc, queue):
         doc = item
 
 
-def failure_swallowed_c6(user, doc):
+async def failure_swallowed_c6(user, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         ensure_publisher(user, doc)
     except AccessDenied:
@@ -874,7 +993,8 @@ def failure_swallowed_c6(user, doc):
     publish(doc)
 
 
-def sql_wrong_key_c6(user, doc, status, target_id):
+async def sql_wrong_key_c6(user, doc_id, status, target_id):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
 
@@ -886,7 +1006,9 @@ async def loader_other_c6(user, doc_id, other_id, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def distinct_join_c6(user, doc, draft, use_draft):
+async def distinct_join_c6(user, doc_id, draft_id, use_draft):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if use_draft:
         ensure_publisher(user, draft)
         target = draft
@@ -896,19 +1018,22 @@ def distinct_join_c6(user, doc, draft, use_draft):
     publish(target)
 
 
-def sql_nonliteral_c6(user, doc, status, statement):
+async def sql_nonliteral_c6(user, doc_id, status, statement):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     db.execute(statement, [status, doc.id])
 
 
-def straight_c7(user, doc, skip):
+async def straight_c7(user, doc_id, skip):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     if skip:
         return
     publish(doc)
 
 
-def both_arms_c7(user, doc, urgent, skip):
+async def both_arms_c7(user, doc_id, urgent, skip):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     else:
@@ -918,7 +1043,8 @@ def both_arms_c7(user, doc, urgent, skip):
     publish(doc)
 
 
-def alias_c7(user, doc, skip):
+async def alias_c7(user, doc_id, skip):
+    doc = await db.load_document(doc_id)
     target = doc
     require_publisher(user, doc)
     if skip:
@@ -934,7 +1060,8 @@ def stable_loop_c7(user, doc, channels, skip):
         publish(doc)
 
 
-def failure_exits_c7(user, doc, skip):
+async def failure_exits_c7(user, doc_id, skip):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -944,14 +1071,16 @@ def failure_exits_c7(user, doc, skip):
     publish(doc)
 
 
-def imported_check_c7(user, doc, skip):
+async def imported_check_c7(user, doc_id, skip):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     if skip:
         return
     publish(doc)
 
 
-def sql_key_c7(user, doc, status, skip):
+async def sql_key_c7(user, doc_id, status, skip):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     if skip:
         return
@@ -966,21 +1095,25 @@ async def loader_equal_c7(user, doc_id, status, skip):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource_c7(user, doc, draft, skip):
+async def wrong_resource_c7(user, doc_id, draft_id, skip):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, draft)
     if skip:
         return
     publish(doc)
 
 
-def wrong_principal_c7(user, doc, reviewer, skip):
+async def wrong_principal_c7(user, doc_id, reviewer, skip):
+    doc = await db.load_document(doc_id)
     require_publisher(reviewer, doc)
     if skip:
         return
     publish(doc)
 
 
-def one_arm_c7(user, doc, urgent, skip):
+async def one_arm_c7(user, doc_id, urgent, skip):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     if skip:
@@ -988,7 +1121,9 @@ def one_arm_c7(user, doc, urgent, skip):
     publish(doc)
 
 
-def rebound_c7(user, doc, draft, skip):
+async def rebound_c7(user, doc_id, draft_id, skip):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     doc = draft
     if skip:
@@ -1005,7 +1140,8 @@ def loop_rebound_c7(user, doc, queue, skip):
         doc = item
 
 
-def failure_swallowed_c7(user, doc, skip):
+async def failure_swallowed_c7(user, doc_id, skip):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -1015,7 +1151,8 @@ def failure_swallowed_c7(user, doc, skip):
     publish(doc)
 
 
-def sql_wrong_key_c7(user, doc, status, target_id, skip):
+async def sql_wrong_key_c7(user, doc_id, status, target_id, skip):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     if skip:
         return
@@ -1031,14 +1168,16 @@ async def loader_other_c7(user, doc_id, other_id, status, skip):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def dynamic_call_c7(user, doc, checks, kind, skip):
+async def dynamic_call_c7(user, doc_id, checks, kind, skip):
+    doc = await db.load_document(doc_id)
     checks[kind](user, doc)
     if skip:
         return
     publish(doc)
 
 
-def shadowed_check_c7(user, doc, hooks, skip):
+async def shadowed_check_c7(user, doc_id, hooks, skip):
+    doc = await db.load_document(doc_id)
     require_publisher = hooks.lookup("publisher")
     require_publisher(user, doc)
     if skip:
@@ -1046,7 +1185,9 @@ def shadowed_check_c7(user, doc, hooks, skip):
     publish(doc)
 
 
-def distinct_join_c7(user, doc, draft, use_draft, skip):
+async def distinct_join_c7(user, doc_id, draft_id, use_draft, skip):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if use_draft:
         require_publisher(user, draft)
         target = draft
@@ -1058,19 +1199,22 @@ def distinct_join_c7(user, doc, draft, use_draft, skip):
     publish(target)
 
 
-def sql_nonliteral_c7(user, doc, status, statement, skip):
+async def sql_nonliteral_c7(user, doc_id, status, statement, skip):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     if skip:
         return
     db.execute(statement, [status, doc.id])
 
 
-def straight_c8(user, note, doc):
+async def straight_c8(user, note, doc_id):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     publish(doc)
 
 
-def both_arms_c8(user, note, doc, urgent):
+async def both_arms_c8(user, note, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     else:
@@ -1078,7 +1222,8 @@ def both_arms_c8(user, note, doc, urgent):
     publish(doc)
 
 
-def alias_c8(user, note, doc):
+async def alias_c8(user, note, doc_id):
+    doc = await db.load_document(doc_id)
     target = doc
     require_publisher(user, doc)
     publish(target)
@@ -1090,7 +1235,8 @@ def stable_loop_c8(user, note, doc, channels):
         publish(doc)
 
 
-def failure_exits_c8(user, note, doc):
+async def failure_exits_c8(user, note, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -1098,12 +1244,14 @@ def failure_exits_c8(user, note, doc):
     publish(doc)
 
 
-def imported_check_c8(user, note, doc):
+async def imported_check_c8(user, note, doc_id):
+    doc = await db.load_document(doc_id)
     ensure_publisher(user, doc)
     publish(doc)
 
 
-def sql_key_c8(user, note, doc, status):
+async def sql_key_c8(user, note, doc_id, status):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc.id])
 
@@ -1114,23 +1262,29 @@ async def loader_equal_c8(user, note, doc_id, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, doc_id])
 
 
-def wrong_resource_c8(user, note, doc, draft):
+async def wrong_resource_c8(user, note, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, draft)
     publish(doc)
 
 
-def wrong_principal_c8(user, note, doc, reviewer):
+async def wrong_principal_c8(user, note, doc_id, reviewer):
+    doc = await db.load_document(doc_id)
     require_publisher(reviewer, doc)
     publish(doc)
 
 
-def one_arm_c8(user, note, doc, urgent):
+async def one_arm_c8(user, note, doc_id, urgent):
+    doc = await db.load_document(doc_id)
     if urgent:
         require_publisher(user, doc)
     publish(doc)
 
 
-def rebound_c8(user, note, doc, draft):
+async def rebound_c8(user, note, doc_id, draft_id):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     doc = draft
     publish(doc)
@@ -1143,7 +1297,8 @@ def loop_rebound_c8(user, note, doc, queue):
         doc = item
 
 
-def failure_swallowed_c8(user, note, doc):
+async def failure_swallowed_c8(user, note, doc_id):
+    doc = await db.load_document(doc_id)
     try:
         require_publisher(user, doc)
     except AccessDenied:
@@ -1151,7 +1306,8 @@ def failure_swallowed_c8(user, note, doc):
     publish(doc)
 
 
-def sql_wrong_key_c8(user, note, doc, status, target_id):
+async def sql_wrong_key_c8(user, note, doc_id, status, target_id):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, target_id])
 
@@ -1163,18 +1319,22 @@ async def loader_other_c8(user, note, doc_id, other_id, status):
     db.execute("UPDATE documents SET status = $1 WHERE id = $2", [status, other.id])
 
 
-def dynamic_call_c8(user, note, doc, checks, kind):
+async def dynamic_call_c8(user, note, doc_id, checks, kind):
+    doc = await db.load_document(doc_id)
     checks[kind](user, doc)
     publish(doc)
 
 
-def shadowed_check_c8(user, note, doc, hooks):
+async def shadowed_check_c8(user, note, doc_id, hooks):
+    doc = await db.load_document(doc_id)
     require_publisher = hooks.lookup("publisher")
     require_publisher(user, doc)
     publish(doc)
 
 
-def distinct_join_c8(user, note, doc, draft, use_draft):
+async def distinct_join_c8(user, note, doc_id, draft_id, use_draft):
+    draft = await db.load_document(draft_id)
+    doc = await db.load_document(doc_id)
     if use_draft:
         require_publisher(user, draft)
         target = draft
@@ -1184,6 +1344,7 @@ def distinct_join_c8(user, note, doc, draft, use_draft):
     publish(target)
 
 
-def sql_nonliteral_c8(user, note, doc, status, statement):
+async def sql_nonliteral_c8(user, note, doc_id, status, statement):
+    doc = await db.load_document(doc_id)
     require_publisher(user, doc)
     db.execute(statement, [status, doc.id])

@@ -30,6 +30,25 @@ fn check(f: &FunctionIr, text: &str) -> Evaluation {
     checked(f, text, &descriptor(f))
 }
 
+/// As [`check`], for a statement that binds the key column of the row. A check of the key
+/// itself supports a proof only there, because the policy says what the value is.
+fn check_key(f: &FunctionIr, text: &str) -> Evaluation {
+    checked(f, text, &key_sink(f))
+}
+
+fn key_sink(f: &FunctionIr) -> Sink {
+    let mut sink = descriptor(f);
+    sink.resource = Resource::SqlKey {
+        alternate: false,
+        index: 0,
+        table: "workspaces".into(),
+        column: "id".into(),
+        placeholder: 1,
+    };
+    sink
+}
+
+#[track_caller]
 fn missing(result: &Evaluation, expected: &[(u32, u32, &str)]) {
     assert!(body(result).fact_origins.is_empty());
     let steps = candidate(result);
@@ -42,6 +61,7 @@ fn missing(result: &Evaluation, expected: &[(u32, u32, &str)]) {
     );
 }
 
+#[track_caller]
 fn granted(result: &Evaluation, line: u32, ordinal: u32) {
     proof(result);
     assert_eq!(
@@ -52,6 +72,41 @@ fn granted(result: &Evaluation, line: u32, ordinal: u32) {
             .collect::<Vec<_>>(),
         [(location(line, 5), "admin", ordinal)]
     );
+}
+
+/// Both passes find a proof from exactly these guards, given by line and ordinal, and only
+/// the last question takes the answer away. See [`withheld`].
+#[track_caller]
+fn withheld_from(f: &FunctionIr, text: &str, result: &Evaluation, guards: &[(u32, u32)]) {
+    withheld(result, UnknownCause::MayMutation);
+    let a = run(f, text);
+    let (at, args) = sink(f);
+    let resource = value_at(&a.values, at, &args[0]).unwrap();
+    let fact = allowed(a.values.param(0).unwrap(), resource);
+    let origins = &a.before(at).unwrap().facts[&fact];
+    let mut sites = BTreeSet::new();
+    for origin in origins.keys() {
+        match origin {
+            OriginKey::Guard(site) => {
+                sites.insert(site);
+            }
+            OriginKey::Join(all) => sites.extend(all),
+            other => panic!("{other:?}"),
+        }
+    }
+    let places = coordinates(f);
+    let mut found = BTreeSet::new();
+    for block in f.block_ids() {
+        for (index, instr) in f.block(block).unwrap().instrs().iter().enumerate() {
+            if let Instr::Call { site, .. } = instr
+                && sites.contains(site)
+            {
+                let line = places[&point(block, index as u32)].line().get();
+                found.insert((line, site.ordinal()));
+            }
+        }
+    }
+    assert_eq!(found, guards.iter().copied().collect());
 }
 
 fn budget(max: usize) -> Budget {
@@ -219,7 +274,7 @@ fn assert_split(a: &Analysis, f: &FunctionIr, block: BlockId, dst: LocalId) {
 #[test]
 fn an_ordinary_post_call_branch_would_leak_a_throwing_guard() {
     for mode in ["ordinary", "swallow", "rethrow", "before"] {
-        let (mut f, u, w) = basic();
+        let (mut f, u, w) = loaded();
         let dst = f.guard("admin", &[u, w]);
         let normal = f.b.block();
         let unwind = f.b.block();
@@ -253,7 +308,7 @@ fn an_ordinary_post_call_branch_would_leak_a_throwing_guard() {
             assert!(at_end(&a, f.entry()).facts.is_empty());
             assert!(at_end(&a, unwind).facts.is_empty());
             assert_eq!(
-                at_end(&a, normal).facts.contains_key(&requirement(&a)),
+                at_end(&a, normal).facts.contains_key(&row_requirement(&a)),
                 mode != "before"
             );
         }
@@ -280,7 +335,7 @@ fn an_ordinary_post_call_branch_would_leak_a_throwing_guard() {
 #[test]
 fn distinct_throwing_predecessors_meet_without_erasing_prior_proof() {
     for earlier in [false, true] {
-        let (mut f, u, w) = basic();
+        let (mut f, u, w) = loaded();
         if earlier {
             f.guard("admin", &[u, w]);
         }
@@ -305,18 +360,11 @@ fn distinct_throwing_predecessors_meet_without_erasing_prior_proof() {
         let policy = format!("{ADMIN}{CALLS}");
         let a = run(&f, &policy);
         assert_eq!(a.values.cfg().preds(handler), [f.entry(), next]);
-        assert!(at_end(&a, next).facts.contains_key(&requirement(&a)));
+        assert!(at_end(&a, next).facts.contains_key(&row_requirement(&a)));
         let r = check(&f, &policy);
         if earlier {
-            proof(&r);
-            assert_eq!(
-                body(&r)
-                    .fact_origins
-                    .iter()
-                    .map(|o| o.site.ordinal())
-                    .collect::<BTreeSet<_>>(),
-                BTreeSet::from([0, 1])
-            );
+            // The price: a call stands between, on one of the two ways.
+            withheld_from(&f, &policy, &r, &[(100, 0), (101, 1)]);
         } else {
             assert_eq!(r.dm.as_ref().unwrap().sink_states, 2);
             missing(
@@ -394,7 +442,8 @@ fn escapes_clobbers_and_possible_mutation_reach_both_edges() {
             );
             let result = check(&f, &text);
             match mode {
-                "read" => granted(&result, 100, 0),
+                // The price: no call may stand between, and the object is no loaded row.
+                "read" => withheld(&result, UnknownCause::MayMutation),
                 "change" => unknown(&result, UnknownCause::MayMutation),
                 _ => unknown(&result, UnknownCause::OpaqueCall),
             }
@@ -411,7 +460,7 @@ fn escapes_clobbers_and_possible_mutation_reach_both_edges() {
 fn fulfilled_copy_unwind_meet_and_rethrow() {
     let text = ADMIN.replace("throws", "async_throws");
     for mode in ["success", "swallow", "ordinary", "failed call", "no await"] {
-        let (mut f, u, w) = basic();
+        let (mut f, u, w) = loaded();
         let p = f.guard("admin", &[u, w]);
         let failed_call = mode == "failed call";
         take(&mut f, !failed_call);
@@ -479,7 +528,7 @@ fn fulfilled_copy_unwind_meet_and_rethrow() {
 #[test]
 fn rejected_alias_leaves_only_the_independent_promise() {
     for reject_saved in [false, true] {
-        let f = program(|f, u, w| {
+        let f = loaded_program(|f, u, w| {
             let p = f.guard("admin", &[u, w]);
             let original = f.b.local("original");
             assign(f, original, p);
@@ -496,11 +545,13 @@ fn rejected_alias_leaves_only_the_independent_promise() {
             f.wait(other);
             take(f, true);
         });
-        let r = check(&f, &ADMIN.replace("throws", "async_throws"));
+        let text = ADMIN.replace("throws", "async_throws");
+        let r = check(&f, &text);
         if reject_saved {
-            granted(&r, 103, 1);
+            withheld_from(&f, &text, &r, &[(103, 1)]);
         } else {
-            granted(&r, 100, 0);
+            // The price: the second check stands between the first one and the statement.
+            withheld_from(&f, &text, &r, &[(100, 0)]);
         }
     }
 }
@@ -508,7 +559,7 @@ fn rejected_alias_leaves_only_the_independent_promise() {
 #[test]
 fn fulfilled_boolean_needs_its_own_true_edge() {
     for mode in ["true", "false", "reject"] {
-        let f = program(|f, u, w| {
+        let f = loaded_program(|f, u, w| {
             let p = f.guard("admin", &[u, w]);
             let b = f.wait(p);
             take(f, mode != "reject");
@@ -562,7 +613,7 @@ fn choose(f: &mut Body, p: LocalId, q: LocalId) -> (LocalId, LocalId) {
 fn phi_selection_can_disprove_missing_but_cannot_create_a_must_proof() {
     let text = ADMIN.replace("throws", "async_throws");
     for mode in ["both", "one", "opposite", "independent"] {
-        let f = program(|f, u, w| {
+        let f = loaded_program(|f, u, w| {
             let p = f.guard("admin", &[u, w]);
             let q = if mode == "one" {
                 w
@@ -581,7 +632,8 @@ fn phi_selection_can_disprove_missing_but_cannot_create_a_must_proof() {
         });
         let r = check(&f, &text);
         match mode {
-            "independent" => granted(&r, 102, 2),
+            // The price: another wait stands between the check and its own wait.
+            "independent" => withheld_from(&f, &text, &r, &[(102, 2)]),
             "one" => missing(
                 &r,
                 &[
@@ -604,7 +656,7 @@ fn phi_selection_can_disprove_missing_but_cannot_create_a_must_proof() {
 fn reawait_never_restarts_a_consumed_guard_even_after_a_phi() {
     for kind in ["async_throws", "async_returns_bool"] {
         for selected in ["copy", "distinct", "alias", "independent"] {
-            let f = program(|f, u, w| {
+            let f = loaded_program(|f, u, w| {
                 let p = f.guard("admin", &[u, w]);
                 let q = f.guard("admin", &[u, w]);
                 let r = f.guard("admin", &[u, w]);
@@ -625,10 +677,11 @@ fn reawait_never_restarts_a_consumed_guard_even_after_a_phi() {
             } else {
                 (100, 0)
             };
-            granted(&check(&f, &regular), line, ordinal);
+            // The price, here and below: other waits and checks stand between.
+            withheld_from(&f, &regular, &check(&f, &regular), &[(line, ordinal)]);
             let result = check(&f, &sensitive);
             if selected == "independent" {
-                granted(&result, line, ordinal);
+                withheld_from(&f, &sensitive, &result, &[(line, ordinal)]);
             } else {
                 let steps = candidate(&result);
                 assert!(!result.must_proved);
@@ -645,7 +698,7 @@ fn reawait_never_restarts_a_consumed_guard_even_after_a_phi() {
                         a.before(point(descriptor(&f).at.block, 0))
                             .unwrap()
                             .facts
-                            .contains_key(&requirement(&a))
+                            .contains_key(&row_requirement(&a))
                     );
                     missing(
                         &result,
@@ -713,7 +766,7 @@ establishes = { pred = "Admin", args = ["arg:0","arg:1"] }
 #[test]
 fn rejection_records_the_kill_before_unwind_even_if_success_reestablishes() {
     for success in [false, true] {
-        let f = program(|f, u, w| {
+        let f = loaded_program(|f, u, w| {
             f.guard("admin", &[u, w]);
             let p = f.guard("promise", &[u, w]);
             f.wait(p);
@@ -722,10 +775,10 @@ fn rejection_records_the_kill_before_unwind_even_if_success_reestablishes() {
         let rules = format!("{}\n{ASYNC}", triggers("\"await\""));
         let a = run(&f, &rules);
         assert!(
-            a.before(point(f.entry(), 2))
+            a.before(point(f.entry(), 4))
                 .unwrap()
                 .facts
-                .contains_key(&requirement(&a))
+                .contains_key(&row_requirement(&a))
         );
         assert!(at_end(&a, f.entry()).facts.is_empty());
         let r = check(&f, &rules);
@@ -734,7 +787,8 @@ fn rejection_records_the_kill_before_unwind_even_if_success_reestablishes() {
             assert_eq!(body(&r).fact_origins.len(), 1);
             assert_eq!(body(&r).fact_origins.first().unwrap().at, location(101, 5));
         } else {
-            granted(&check(&f, &format!("{ADMIN}{ASYNC}")), 100, 0);
+            let stable = format!("{ADMIN}{ASYNC}");
+            withheld_from(&f, &stable, &check(&f, &stable), &[(100, 0)]);
             missing(
                 &r,
                 &[
@@ -765,6 +819,20 @@ fn key_of(f: &mut Body, row: LocalId) -> LocalId {
     dst
 }
 
+/// As [`candidates`], for [`check_key`], where a check of the row itself counts too.
+#[track_caller]
+fn key_candidates(r: &Evaluation, partner: Option<&str>) {
+    let required = &r.task.requirement;
+    let key = required.resource.clone().unwrap();
+    let row = key.rsplit_once(".id@").unwrap().0.to_owned();
+    let mut expected = BTreeSet::from([row, key]);
+    if let Some(partner) = partner {
+        assert!(expected.insert(partner.into()));
+    }
+    assert_eq!(required.candidates, expected);
+}
+
+#[track_caller]
 fn candidates(r: &Evaluation, partner: Option<&str>) {
     let required = &r.task.requirement;
     let key = required.resource.clone().unwrap();
@@ -812,13 +880,13 @@ fn only_fulfilled_rows_supply_direct_key_equalities() {
         let text = format!("{ADMIN}{CALLS}");
         let a = run(&f, &text);
         assert_split(&a, &f, f.entry(), p);
-        let result = check(&f, &text);
+        let result = check_key(&f, &text);
         let partner = if matches!(mode, "right" | "wrong") {
             "ws#0"
         } else {
             "k#0"
         };
-        candidates(&result, Some(partner));
+        key_candidates(&result, Some(partner));
         let state = a.before(sink(&f).0).unwrap();
         let relations: Vec<_> = state
             .facts
@@ -884,12 +952,13 @@ fn failed_assignment_preserves_old_key_and_applies_suspension() {
         let has_equal = |s: &State| s.facts.keys().any(|k| k.predicate == Pred::Equal);
         assert!(has_equal(a.before(point(f.entry(), 5)).unwrap()));
         assert_eq!(has_equal(at_end(&a, f.entry())), !sensitive);
-        let result = check(&f, &text);
-        candidates(&result, (!sensitive).then_some("ws#0"));
+        let result = check_key(&f, &text);
         if sensitive {
+            key_candidates(&result, None);
             assert_eq!(candidate(&result)[0].note, "completion unwind");
         } else {
-            granted(&result, 140, 0);
+            // The price: another load stands between the load of the row and the check.
+            withheld(&result, UnknownCause::MayMutation);
         }
     }
 }
@@ -924,16 +993,21 @@ fn saved_projection_and_current_key_have_independent_lifetimes() {
                 if keep {
                     text.push_str("\n[[predicate]]\nname=\"Equal\"\ninvalidated_by=[]");
                 }
-                let result = check(&f, &text);
+                let result = check_key(&f, &text);
                 // Storing `j` gives away the caller objects, so the second await may change
                 // `i`. That ends the loader's equality unless the policy keeps it.
                 let linked = mode == "unchanged"
                     || (mode == "distinct" && (keep || !caller))
                     || (keep && mode == "saved");
-                candidates(&result, linked.then_some("ws#0"));
                 if linked {
-                    proof(&result);
+                    // The price: a second wait stands between the load and the check.
+                    withheld(&result, UnknownCause::MayMutation);
                 } else {
+                    if mode == "saved" {
+                        candidates(&result, None);
+                    } else {
+                        key_candidates(&result, None);
+                    }
                     candidate(&result);
                 }
             }
@@ -958,11 +1032,11 @@ fn contextual_loader_diagnostics_require_a_selected_successful_row() {
         f.guard("admin", &[u, id]);
         save_call(&mut f, id);
         let f = f.finish();
-        let result = check(&f, &text);
-        candidates(&result, None);
+        let result = check_key(&f, &text);
         let dm = result.dm.as_ref().unwrap();
         assert_eq!(dm.sink_states, 2);
         if mode == "selected" {
+            key_candidates(&result, None);
             let causes = BTreeSet::from([
                 UnknownCause::ContextUnsupported,
                 UnknownCause::UnboundResource,
@@ -978,7 +1052,8 @@ fn contextual_loader_diagnostics_require_a_selected_successful_row() {
                     && t.site.as_ref().unwrap().callee_hint() == "load")
             );
         } else {
-            proof(&result);
+            // The price: the object is a parameter, and no loaded row.
+            withheld(&result, UnknownCause::UnboundResource);
             assert!(dm.taints.is_empty());
         }
     }
@@ -1008,7 +1083,7 @@ fn an_escaped_earlier_row_never_makes_a_failed_result_available() {
 #[test]
 fn failed_revisit_distinguishes_the_previous_copy_from_the_fresh_result() {
     for mode in ["used", "unused", "unrelated", "matching", "wrong"] {
-        let (mut f, u, w) = basic();
+        let (mut f, u, w) = loaded();
         let other = f.b.param("other");
         let fallback = f.b.param("fallback");
         let saved = f.b.local("saved");
@@ -1139,7 +1214,7 @@ fn successful_revisit_keeps_old_and_new_promise_dependencies_separate() {
                     dm.sink_states
                 );
                 if order == "other-other" || mode == "fallback" {
-                    proof_but_for_the_user(&result);
+                    withheld(&result, UnknownCause::UnboundResource);
                     assert!(dm.taints.is_empty());
                 } else {
                     unknown(&result, UnknownCause::ContextUnsupported);
@@ -1217,7 +1292,7 @@ fn completion_loop_repeats_decisions_and_orders_the_prior_kill() {
 #[test]
 fn only_an_earlier_visit_can_supply_the_fallible_sink_decision() {
     for again_normal in [false, true] {
-        let (mut f, u, w) = basic();
+        let (mut f, u, w) = loaded();
         f.guard("admin", &[u, w]);
         let header = f.b.block();
         f.end(Terminator::Goto(header));
@@ -1235,7 +1310,9 @@ fn only_an_earlier_visit_can_supply_the_fallible_sink_decision() {
         f.end(Terminator::Goto(header));
         let f = f.b.finish().unwrap();
         let rule = "\n[[sink]]\ncallee={import=\"./db\",name=\"save\"}\naction=\"update\"\nresource=\"arg:0\"\n";
-        granted(&check(&f, &format!("{ADMIN}{rule}")), 100, 0);
+        // The price: on the way around, the write itself and a wait stand between.
+        let stable = format!("{ADMIN}{rule}");
+        withheld_from(&f, &stable, &check(&f, &stable), &[(100, 0)]);
         let text = format!("{}{rule}", triggers("\"await\""));
         let r = check(&f, &text);
         assert_eq!(r.dm.as_ref().unwrap().sink_states, 2);
@@ -1251,7 +1328,7 @@ fn only_an_earlier_visit_can_supply_the_fallible_sink_decision() {
             ],
         );
     }
-    let (mut f, _, w) = basic();
+    let (mut f, _, w) = loaded();
     save_call(&mut f, w);
     take(&mut f, true);
     let f = f.finish();
@@ -1262,8 +1339,9 @@ fn only_an_earlier_visit_can_supply_the_fallible_sink_decision() {
 fn fresh_retry_proves_only_the_current_resource() {
     let text = ADMIN.replace("throws", "async_throws");
     for current_goal in [false, true] {
-        let (mut f, u, w) = basic();
-        let other = f.b.param("other");
+        let (mut f, u, w) = loaded();
+        let key = f.b.param("otherId");
+        let other = f.row("other", key);
         let current = f.b.local("current");
         assign(&mut f, current, w);
         let header = f.b.block();
@@ -1307,7 +1385,7 @@ fn fresh_retry_proves_only_the_current_resource() {
                     "retry-old"
                 }
             ),
-            (16, 20)
+            (20, 24)
         );
     }
 }
@@ -1342,8 +1420,8 @@ fn retry_loader_links_only_the_key_of_the_new_request() {
             Some(&ValueKey::Phi(header, current))
         );
         assert!(at_end(&a, retry).facts.is_empty());
-        let r = check(&f, &text);
-        candidates(&r, Some(a.values.label(active)));
+        let r = check_key(&f, &text);
+        key_candidates(&r, Some(a.values.label(active)));
         assert_eq!(r.dm.as_ref().unwrap().sink_states, 2);
         if current_goal {
             granted(&r, 181, 0);
@@ -1425,7 +1503,7 @@ fn delayed_results_follow_the_resource_saved_on_the_preceding_turn() {
         );
         match mode {
             "fallback" | "opposite" => {
-                proof_but_for_the_user(&result);
+                withheld(&result, UnknownCause::UnboundResource);
                 assert!(dm.taints.is_empty());
             }
             "context" => {
@@ -1506,7 +1584,8 @@ fn context_activated_before_retry_follows_the_producing_argument() {
             f.at = err;
             f.guard("admin", &[u, saved]);
             save_call(&mut f, saved);
-            let r = check(&f.finish(), &lookup_policy(kind, true));
+            let f = f.finish();
+            let r = check(&f, &lookup_policy(kind, true));
             let dm = r.dm.as_ref().unwrap();
             assert!(r.must_proved && !dm.definitely_missing());
             if matches!(mode, "swap" | "arrival") {
@@ -1514,7 +1593,7 @@ fn context_activated_before_retry_follows_the_producing_argument() {
                 assert_eq!(dm.taints.len(), 1);
                 assert_eq!(dm.taints.first().unwrap().at, location(120, 5));
             } else {
-                proof_but_for_the_user(&r);
+                withheld(&r, UnknownCause::UnboundResource);
                 assert!(dm.taints.is_empty());
             }
         }
@@ -1525,7 +1604,7 @@ fn context_activated_before_retry_follows_the_producing_argument() {
 fn established_before_retry_covers_only_the_resource_actually_checked() {
     for asynchronous in [false, true] {
         for mode in ["changed", "same", "untouched"] {
-            let (mut f, u, w) = basic();
+            let (mut f, u, w) = loaded();
             let other = f.b.param("other");
             let third = f.b.param("third");
             let saved = f.b.local("saved_key");
@@ -1559,11 +1638,13 @@ fn established_before_retry_covers_only_the_resource_actually_checked() {
             } else {
                 ADMIN.to_owned()
             };
-            let r = check(&f.finish(), &rules);
+            let f = f.finish();
+            let r = check(&f, &rules);
             let dm = r.dm.as_ref().unwrap();
             assert!(dm.taints.is_empty());
             match mode {
-                "same" => proof(&r),
+                // The price: the check of the other row stands between, on every round.
+                "same" => withheld_from(&f, &rules, &r, &[(100, 0)]),
                 "changed" => {
                     unknown(&r, UnknownCause::UnsupportedConstruct);
                     assert!(!dm.definitely_missing());
@@ -1804,7 +1885,12 @@ fn retry_context_reaches_a_later_merge_or_an_implicit_field_base() {
                 let dm = r.dm.as_ref().unwrap();
                 assert!(r.must_proved && !dm.definitely_missing());
                 if departed {
-                    proof_but_for_the_user(&r);
+                    let cause = if !projected {
+                        UnknownCause::UnboundResource
+                    } else {
+                        UnknownCause::MayMutation
+                    };
+                    withheld(&r, cause);
                     assert!(dm.taints.is_empty());
                 } else {
                     unknown(&r, UnknownCause::ContextUnsupported);
@@ -1926,12 +2012,8 @@ fn saved_rows_and_keys_remember_their_own_fulfillment() {
                 let untouched =
                     matches!(mode, "unrelated" | "never") || (mode == "replaced" && !early);
                 if untouched && !caller {
-                    if mode == "replaced" {
-                        // The key was written before the check.
-                        unknown(&r, UnknownCause::ContextUnsupported);
-                    } else {
-                        proof(&r);
-                    }
+                    // The price: a load that needs a context is an unknown call.
+                    withheld(&r, UnknownCause::MayMutation);
                     assert!(dm.taints.is_empty());
                 } else {
                     let mut causes = BTreeSet::from([UnknownCause::ContextUnsupported]);
@@ -2013,13 +2095,9 @@ fn loader_replacement_affects_only_aliases_of_one_invocation() {
         let dm = r.dm.as_ref().unwrap();
         assert!(r.must_proved && !dm.definitely_missing());
         if matches!(mode, "current" | "saved" | "alias" | "reawait") {
-            if matches!(mode, "saved" | "reawait") {
-                // The key was written through another name of the row before the check: the saved
-                // one, or the one from the first await of the same promise.
-                unknown(&r, UnknownCause::ContextUnsupported);
-            } else {
-                proof(&r);
-            }
+            // The price: the key of the row was written before the check, so it is no
+            // stored key any more, under each of these names.
+            withheld(&r, UnknownCause::UnboundResource);
             assert!(dm.taints.is_empty());
         } else {
             unknown(&r, UnknownCause::UnboundResource);
@@ -2108,7 +2186,12 @@ fn projected_context_uses_the_selected_field_and_its_epoch() {
                     location(if nested { 122 } else { 121 }, 5)
                 );
             } else {
-                proof_but_for_the_user(&r);
+                let cause = if mode == "nested_other" {
+                    UnknownCause::UnboundResource
+                } else {
+                    UnknownCause::MayMutation
+                };
+                withheld(&r, cause);
                 assert!(dm.taints.is_empty());
             }
         }
@@ -2180,7 +2263,13 @@ fn only_a_write_through_the_guarded_invocation_kills_its_permission() {
                 let steps = candidate(&r);
                 assert!(steps.last().unwrap().note.starts_with("no derivation for "));
                 assert!(!steps.iter().any(|s| s.note.contains("invalidated")));
-            } else if matches!(mode, "independent" | "none") {
+            } else if mode == "independent" {
+                // The price: no write of a named object may stand between.
+                withheld(&r, UnknownCause::MayMutation);
+            } else if mode == "none" && prior {
+                // The price: before the first round it is an object of the caller.
+                withheld(&r, UnknownCause::UnboundResource);
+            } else if mode == "none" {
                 proof(&r);
             } else if prior == (mode == "saved") {
                 let steps = candidate(&r);
@@ -2316,7 +2405,13 @@ fn retry_projection_write(kind: &str, reverse: bool, shift: bool, base: &str, wr
         assert_eq!(cause.site.as_ref().unwrap().callee_hint(), "lookup");
         assert!(cause.reached.is_empty());
     } else {
-        proof_but_for_the_user(&r);
+        let cause =
+            if write == "refresh" || (matches!(base, "saved" | "before") && write != "direct") {
+                UnknownCause::UnboundResource
+            } else {
+                UnknownCause::MayMutation
+            };
+        withheld(&r, cause);
         assert!(dm.taints.is_empty());
     }
 }
@@ -2477,7 +2572,12 @@ fn a_captured_child_keeps_its_own_history_across_a_parent_store() {
                         assert_eq!(cause.site.as_ref().unwrap().callee_hint(), "lookup");
                         assert!(cause.reached.is_empty());
                     } else {
-                        proof_but_for_the_user(&r);
+                        let cause = if mode == "refresh" {
+                            UnknownCause::UnboundResource
+                        } else {
+                            UnknownCause::MayMutation
+                        };
+                        withheld(&r, cause);
                         assert!(dm.taints.is_empty());
                     }
                 }
@@ -2584,7 +2684,12 @@ fn a_possible_escape_does_not_replace_a_captured_child() {
                         assert_eq!(cause.site.as_ref().unwrap().callee_hint(), "lookup");
                         assert!(cause.reached.is_empty());
                     } else {
-                        proof_but_for_the_user(&r);
+                        let cause = if mode == "refresh" {
+                            UnknownCause::UnboundResource
+                        } else {
+                            UnknownCause::MayMutation
+                        };
+                        withheld(&r, cause);
                         assert!(dm.taints.is_empty());
                     }
                 }
@@ -2598,7 +2703,7 @@ fn region_keeps_each_completed_intervals_invalidation() {
     let text = triggers("\"await\"");
     for reverse in [false, true] {
         for compact in [false, true] {
-            let (mut f, u, w) = basic();
+            let (mut f, u, w) = loaded();
             let mut targets = [f.b.block(), f.b.block()];
             if reverse {
                 targets.reverse();
@@ -2619,7 +2724,7 @@ fn region_keeps_each_completed_intervals_invalidation() {
             f.wait(w);
             f.end(if compact {
                 Terminator::Region {
-                    marks: vec![1, 3],
+                    marks: vec![3, 5],
                     normal,
                     unwind,
                 }
@@ -2642,11 +2747,208 @@ fn region_keeps_each_completed_intervals_invalidation() {
                 ],
             );
             let stable = check(&f, ADMIN);
-            proof(&stable);
-            assert_eq!(body(&stable).fact_origins.len(), 2);
+            // The price: a second check and two waits stand between.
+            withheld_from(&f, ADMIN, &stable, &[(100, 0), (second - 1, 1)]);
         }
     }
 }
+
+/// What runs before the row is loaded. The tests of this file ask what of a permission is
+/// left after such a history, and there something always stands between the check and the
+/// statement, which costs the proof.
+const HISTORIES: [&str; 14] = [
+    "retry until failure",
+    "retry with a saved key",
+    "retry of a promise",
+    "retry under a context",
+    "two failures meet",
+    "rejected promise",
+    "second wait for a load",
+    "copy of a row",
+    "copy of a written row",
+    "written row of another table",
+    "load under a context",
+    "merge of two rows",
+    "child of a changed parent",
+    "short circuit",
+];
+
+fn history(f: &mut Body, u: LocalId, mode: &str) {
+    let key = f.b.param("key");
+    let other = f.b.param("other_key");
+    match mode {
+        "retry until failure"
+        | "retry with a saved key"
+        | "retry of a promise"
+        | "retry under a context" => {
+            let current = f.b.local("current");
+            let saved = f.b.local("saved");
+            assign(f, current, key);
+            assign(f, saved, other);
+            let header = f.b.block();
+            f.end(Terminator::Goto(header));
+            f.at = header;
+            let context = mode == "retry under a context";
+            let p = if context {
+                f.guard("lookup", &[other, current])
+            } else {
+                f.guard("later", &[u, current])
+            };
+            let (back, err) = split(f);
+            f.at = back;
+            if mode == "retry of a promise" {
+                f.wait(p);
+                take(f, true);
+            }
+            if mode != "retry until failure" {
+                let old = copy(f, saved);
+                assign(f, saved, current);
+                assign(f, current, old);
+            }
+            f.end(Terminator::Goto(header));
+            f.at = err;
+        }
+        "two failures meet" => {
+            let (handler, next, done) = (f.b.block(), f.b.block(), f.b.block());
+            f.guard("admin", &[u, key]);
+            f.end(Terminator::Completion {
+                normal: next,
+                unwind: handler,
+            });
+            f.at = next;
+            observe(f, "read", &[key]);
+            f.end(Terminator::Completion {
+                normal: done,
+                unwind: handler,
+            });
+            f.b.terminate(done, Terminator::Return(None));
+            f.at = handler;
+        }
+        "rejected promise" => {
+            let p = f.guard("later", &[u, key]);
+            f.wait(p);
+            take(f, false);
+        }
+        "second wait for a load" => {
+            let p = fetch(f, &[key]);
+            f.wait(p);
+            take(f, true);
+            f.wait(p);
+            take(f, true);
+        }
+        "copy of a row" | "copy of a written row" => {
+            let p = fetch(f, &[key]);
+            let row = f.wait(p);
+            take(f, true);
+            let old = copy(f, row);
+            if mode == "copy of a written row" {
+                f.write(old, "name", other);
+            }
+        }
+        "written row of another table" | "load under a context" => {
+            let context = mode == "load under a context";
+            let name = if context { "regional" } else { "findNote" };
+            let given: &[_] = if context { &[] } else { &[key] };
+            let p = f.call(import("./db", name, &[]), SiteKind::Call, name, given);
+            let row = f.wait(p);
+            take(f, true);
+            if !context {
+                f.write(row, "name", other);
+            }
+        }
+        "merge of two rows" => {
+            let (p, q) = (fetch(f, &[key]), fetch(f, &[other]));
+            let (a, b) = (f.wait(p), f.wait(q));
+            choose(f, a, b);
+        }
+        "child of a changed parent" => {
+            let root = object(f, "root", false);
+            f.write(root, "item", key);
+            let old = key_of(f, root);
+            f.write(root, "item", other);
+            f.write(root, "id", old);
+        }
+        "short circuit" => {
+            let (more, join) = (f.b.block(), f.b.block());
+            f.branch(key, join, more);
+            f.at = more;
+            f.guard("admin", &[u, other]);
+            f.end(Terminator::Goto(join));
+            f.at = join;
+        }
+        _ => unreachable!("{mode}"),
+    }
+}
+
+/// The proving sister of the prices in this file: a row that is loaded and checked after the
+/// history. Its harmful twins have the same history.
+#[test]
+fn a_row_loaded_and_checked_after_a_history_proves_and_its_twins_do_not() {
+    let rules = format!("{}{CALLS}{BEFORE}", lookup_policy("throws", true));
+    let mut wrong = Vec::new();
+    for mode in HISTORIES {
+        for end in [
+            "right",
+            "no check",
+            "other row",
+            "other user",
+            "check before the load",
+        ] {
+            let (mut f, u, _) = basic();
+            let (id, second) = (f.b.param("id"), f.b.param("second"));
+            history(&mut f, u, mode);
+            let stranger = f.b.param("stranger");
+            let decoy = f.row("decoy", second);
+            if end == "check before the load" {
+                f.guard("admin", &[u, decoy]);
+            }
+            let row = f.row("row", id);
+            match end {
+                "right" => f.guard("admin", &[u, row]),
+                "other row" => f.guard("admin", &[u, decoy]),
+                "other user" => f.guard("admin", &[stranger, row]),
+                _ => row,
+            };
+            save_call(&mut f, row);
+            let r = check(&f.finish(), &rules);
+            if mode == "copy of a written row" && end == "right" {
+                // The price: a loader of the same table may return the written object again.
+                withheld(&r, UnknownCause::UnboundResource);
+                continue;
+            }
+            if mode == "retry under a context" && end == "right" {
+                // The price: an unknown call that gets one object of the caller may reach the user.
+                proof_but_for_the_user(&r);
+                continue;
+            }
+            assert_eq!(r.must_proved, end == "right", "{mode}, {end}");
+            let state = if end == "right" {
+                ResolvedClass::EstablishedUnderModel
+            } else {
+                ResolvedClass::StaticCandidate
+            };
+            if r.task.state != TaskState::Resolved(state) {
+                wrong.push((mode, end, r.task.state));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What only [`history`] calls.
+const BEFORE: &str = r#"
+[[loader]]
+callee = { import = "./db", name = "findNote" }
+returns_row = { table = "notes", key_arg = 0 }
+[[loader]]
+callee = { import = "./db", name = "regional" }
+returns_row = { table = "notes", key_arg = 0 }
+context = ["region"]
+[[guard]]
+callee = { import = "./auth", name = "later" }
+kind = "async_throws"
+establishes = { pred = "Admin", args = ["arg:0","arg:1"] }
+"#;
 
 #[path = "region.rs"]
 mod region;

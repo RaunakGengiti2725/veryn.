@@ -2,12 +2,15 @@
 //! Only entries in [`State::facts`] are proofs. [`State::unsupported`] records
 //! possible dependencies that the current model cannot discharge.
 
+mod beside;
 pub mod closure;
 pub mod compile;
 pub mod dm;
 mod finally;
+mod given;
 mod loader;
 pub mod must;
+mod straight;
 pub mod transfer;
 pub mod verdict;
 

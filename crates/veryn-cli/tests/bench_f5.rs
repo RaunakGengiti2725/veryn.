@@ -241,7 +241,7 @@ fn f5_end_to_end_fixture() {
     let text = fs::read_to_string(out).unwrap();
     assert_eq!(text.lines().count(), 1);
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["params"]["policy_sha256"], "be4d837a");
+    assert_eq!(v["params"]["policy_sha256"], "7e092c5e");
     assert_eq!(
         v["params"]["command"],
         "veryn analyze <root> --coverage --format json"

@@ -795,6 +795,9 @@ to = "Allowed(p,'edit',r)"
 callee = { import = "store", name = "save" }
 action = "edit"
 resource = "arg:0"
+[[loader]]
+callee = { import = "store", name = "find" }
+returns_row = { table = "items", key_arg = 0 }
 "#,
     );
     let no_guards = imported.clone();
@@ -810,7 +813,8 @@ resource = "arg:0"
         ));
     }
     let open = "import { may } from \"acl\";\nimport { save } from \"store\";\nexport async function pay(user, row) {\n  await save(row);\n}\n";
-    let checked = open.replace("  await", "  may(user, row);\n  await");
+    // The control loads its row, because a row from the caller gives no proof.
+    let checked = "import { may } from \"acl\";\nimport { find, save } from \"store\";\nexport async function pay(user, id) {\n  const row = await find(id);\n  may(user, row);\n  await save(row);\n}\n";
     let python = "from acl import may\nfrom store import save\nasync def pay(user, row):\n    await save(row)\n";
     for (policy, open_files, listed) in [
         (&imported, true, true),
@@ -819,7 +823,7 @@ resource = "arg:0"
     ] {
         let root = project(&[
             ("policy.toml", policy),
-            ("src/a.ts", &checked),
+            ("src/a.ts", checked),
             ("src/b.js", open),
             ("src/c.py", python),
             ("src/d.tsx", open),
@@ -1072,6 +1076,451 @@ fn other_languages_keep_the_unknown_obligation() {
             "{file}: {r:#}"
         );
     }
+}
+
+/// A project whose `src/h/a` calls the sink by its own name, so that the entry matches
+/// and the run is complete without the other files. TypeScript has no `lang` entry.
+fn report_beside(ext: &str, files: &[(&str, &str)]) -> Value {
+    report_next_to(ext, false, files)
+}
+
+/// With `object` the sink is `db.query` and not a function.
+#[track_caller]
+fn report_next_to(ext: &str, object: bool, files: &[(&str, &str)]) -> Value {
+    let (module, call) = match ext {
+        "py" if object => (
+            "src.db",
+            "from src.db import db\ndef run(req):\n    db.query(req.a)\n",
+        ),
+        _ if object => (
+            "../db",
+            "import { db } from \"../db\";\nexport async function run(req) {\n  await db.query(req.a);\n}\n",
+        ),
+        "py" => (
+            "src.files",
+            "from src.files import removeFile\ndef run(req):\n    removeFile(req.a)\n",
+        ),
+        _ => (
+            "../files",
+            "import { removeFile } from \"../files\";\nexport async function run(req) {\n  await removeFile(req.a);\n}\n",
+        ),
+    };
+    let name = match object {
+        true => "name = \"db\", method = \"query\"",
+        false => "name = \"removeFile\"",
+    };
+    let who = match ext {
+        // Only an entry with `import` can name a method.
+        _ if object => format!("import = \"{module}\""),
+        "ts" => format!("import = \"{module}\""),
+        "py" => format!("lang = \"python\", module = \"{module}\""),
+        "js" => format!("lang = \"javascript\", module = \"{module}\""),
+        _ => format!("lang = \"{ext}\", module = \"{module}\""),
+    };
+    let policy = format!(
+        "schema_version = 0\n\n[[entrypoint]]\nmatch = {{ file = \"src/h/a.{ext}\", export = \"run\" }}\nprincipal = \"param:0\"\n\n[[sink]]\ncallee = {{ {who}, {name} }}\naction = \"delete\"\nresource = \"arg:0\"\n"
+    );
+    let first = format!("src/h/a.{ext}");
+    let mut all = vec![("policy.toml", policy.as_str()), (first.as_str(), call)];
+    all.extend(files);
+    let o = Command::new(env!("CARGO_BIN_EXE_veryn"))
+        .arg("analyze")
+        .arg(project(&all))
+        .args(["--coverage", "--format=json"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}\n{files:?}");
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+/// `path:line name` of each listed call. The run is complete exactly if there is none.
+#[track_caller]
+fn places(r: &Value) -> Vec<String> {
+    let list = listing(r);
+    assert_eq!(
+        r["coverage"]["enumeration_complete"],
+        list.is_empty(),
+        "{r:#}"
+    );
+    list
+}
+
+#[track_caller]
+fn listing(r: &Value) -> Vec<String> {
+    r["coverage"]["possible_sinks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            assert_eq!(p["entries"].as_array().unwrap().len(), 1, "{r:#}");
+            let at = p["at"].as_str().unwrap().rsplit_once(':').unwrap().0;
+            format!("{at} {}", p["callee"].as_str().unwrap())
+        })
+        .collect()
+}
+
+/// The listed calls outside `src/h/a`. On TSX and JavaScript the sink `db.query` has no
+/// finding, so its call in `src/h/a` is always listed. The row of `file` is complete
+/// exactly if nothing in it is listed.
+#[track_caller]
+fn places_beside(r: &Value, file: &str) -> Vec<String> {
+    let mut list = places(r);
+    list.retain(|p| !p.starts_with("src/h/a."));
+    let rows = r["coverage"]["files"].as_array().unwrap();
+    let row = rows.iter().find(|f| f["path"] == file).unwrap();
+    let own = list.iter().any(|p| p.starts_with(&format!("{file}:")));
+    assert_eq!(row["enumeration_complete"], json!(!own), "{r:#}");
+    list
+}
+
+/// A method is a body that no engine lowers, so the call has no known target there.
+/// Every form is compared by the exported name, and the same form of another export or
+/// of another name elsewhere stays quiet.
+#[test]
+fn a_renamed_import_is_compared_by_its_exported_name() {
+    let method = |top: &str, call: &str| {
+        format!("{top}\nexport class K {{\n  async m(req) {{\n    await {call};\n  }}\n}}\n")
+    };
+    let function = |top: &str, call: &str| {
+        format!("{top}\n\nexport async function m(req) {{\n  await {call};\n}}\n")
+    };
+    for ext in ["ts", "tsx", "js"] {
+        let file = format!("src/h/b.{ext}");
+        // On TypeScript a class method makes the file partial by itself, so only a
+        // function shows there that the run is complete.
+        let check = |top: &str, call: &str, want: bool| {
+            let want = match want {
+                true => vec![format!("{file}:4 rm")],
+                false => vec![],
+            };
+            let r = report_beside(ext, &[(&file, &method(top, call))]);
+            let seen = if ext == "ts" { listing(&r) } else { places(&r) };
+            assert_eq!(seen, want, "{ext}: {top} {call}\n{r:#}");
+            if ext == "ts" {
+                let r = report_beside(ext, &[(&file, &function(top, call))]);
+                assert_eq!(places(&r), want, "{ext}: {top} {call}\n{r:#}");
+            }
+        };
+        for form in [
+            "import { NAME as rm } from \"MODULE\";",
+            "const { NAME: rm } = require(\"MODULE\");",
+            "const { NAME: rm = null } = require(\"MODULE\");",
+            "const rm = require(\"MODULE\").NAME;",
+            "const { NAME: rm } = await import(\"MODULE\");",
+            "const rm = (await import(\"MODULE\")).NAME;",
+        ] {
+            for (name, module, want) in [
+                ("removeFile", "../files", true),
+                ("removeFile", "./c", true),
+                ("readFile", "../files", false),
+                ("keep", "../other", false),
+            ] {
+                let top = form.replace("NAME", name).replace("MODULE", module);
+                // The TypeScript engine knows the import itself and has an obligation.
+                let known = ext == "ts" && top.starts_with("import") && module == "../files";
+                check(&top, "rm(req.a)", want && !known);
+            }
+        }
+        let top = "const { removeFile: rm } = require(\"../files\");";
+        if ext == "js" {
+            // Here `await (rm)(..)` is a call without a name, which is a gap of its own.
+            let r = report_beside(ext, &[(&file, &method(top, "(rm)(req.a)"))]);
+            assert_eq!(listing(&r), Vec::<String>::new(), "{r:#}");
+            let rows = r["coverage"]["files"].as_array().unwrap();
+            let row = rows.iter().find(|f| f["path"] == file).unwrap();
+            assert_eq!(row["causes"], json!(["DynamicCall"]), "{r:#}");
+            assert_eq!(row["enumeration_complete"], json!(false), "{r:#}");
+        } else {
+            check(top, "(rm)(req.a)", true);
+        }
+        // A call on a value is not a call of the import, and an import that is not
+        // called is no call.
+        let top = "import { removeFile as rm } from \"../files\"; const keep = (x) => x;";
+        for call in ["req.rm(req.a)", "keep(req.a)"] {
+            check(top, call, false);
+        }
+    }
+    for (name, module, want) in [
+        ("removeFile", "src.files", true),
+        ("removeFile", "src.h.c", true),
+        ("read_file", "src.files", false),
+        ("keep", "src.other", false),
+    ] {
+        let code = format!(
+            "from {module} import {name} as rm\nclass K:\n    def m(self, req):\n        rm(req.a)\n"
+        );
+        let r = report_beside("py", &[("src/h/b.py", &code)]);
+        let want: &[&str] = if want { &["src/h/b.py:4 rm"] } else { &[] };
+        assert_eq!(places(&r), want, "{module} {name}: {r:#}");
+    }
+}
+
+/// The caller sees only the new name, so the file that gives it is listed.
+#[test]
+fn an_export_under_a_new_name_is_listed_where_it_stands() {
+    for ext in ["ts", "tsx", "js"] {
+        let file = format!("src/h/c.{ext}");
+        let caller = format!("src/h/b.{ext}");
+        for (form, line, new) in [
+            ("export { NAME as erase } from \"../files\";\n", 1, "erase"),
+            (
+                "export { NAME as default } from \"../files\";\n",
+                1,
+                "default",
+            ),
+            (
+                "import { NAME } from \"../files\";\nexport { NAME as erase };\n",
+                2,
+                "erase",
+            ),
+            (
+                "import { NAME as x } from \"../files\";\nexport { x as erase };\n",
+                2,
+                "erase",
+            ),
+            (
+                "import { NAME } from \"../files\";\nexport default NAME;\n",
+                2,
+                "default",
+            ),
+        ] {
+            let import = match new {
+                "default" => "import erase from \"./c\";",
+                _ => "import { erase } from \"./c\";",
+            };
+            let code =
+                format!("{import}\nexport async function g(req) {{\n  await erase(req.a);\n}}\n");
+            for (name, want) in [("removeFile", true), ("readFile", false)] {
+                let c = form.replace("NAME", name);
+                let r = report_beside(ext, &[(&file, &c), (&caller, &code)]);
+                let want = match want {
+                    true => vec![format!("{file}:{line} {new}")],
+                    false => vec![],
+                };
+                assert_eq!(places(&r), want, "{ext}: {c}\n{r:#}");
+            }
+        }
+    }
+    let caller = "from src.h.c import erase\ndef g(req):\n    erase(req.a)\n";
+    for (name, want) in [("removeFile", true), ("read_file", false)] {
+        let c = format!("X = 1\nfrom src.files import {name} as erase\n");
+        let r = report_beside("py", &[("src/h/c.py", &c), ("src/h/b.py", caller)]);
+        let want: &[&str] = if want { &["src/h/c.py:2 erase"] } else { &[] };
+        assert_eq!(places(&r), want, "{name}: {r:#}");
+    }
+    // A method with the same name is not a call of the import.
+    let c = "from src.files import removeFile as erase\ndef g(board):\n    board.erase(1)\n";
+    for files in [
+        &[("src/h/c.py", c)][..],
+        &[("src/h/c.py", c), ("src/h/b.py", caller)],
+    ] {
+        let r = report_beside("py", files);
+        assert_eq!(places(&r), ["src/h/c.py:1 erase"], "{r:#}");
+    }
+    // A Python file that calls the import is judged by the call, which has a finding.
+    let c = "from src.files import removeFile as erase\ndef g(req):\n    erase(req.a)\n";
+    let r = report_beside("py", &[("src/h/c.py", c)]);
+    assert_eq!(places(&r), Vec::<String>::new(), "{r:#}");
+    let r = report_beside("py", &[("src/h/c.py", c), ("src/h/b.py", caller)]);
+    assert_eq!(places(&r), ["src/h/c.py:1 erase"], "{r:#}");
+}
+
+/// If the entry names a method, the file that gives its object a new name is listed.
+#[test]
+fn an_object_under_a_new_name_is_listed_where_it_stands() {
+    for ext in ["ts", "tsx", "js"] {
+        let file = format!("src/h/c.{ext}");
+        for (form, place) in [
+            (
+                "export { NAME as database } from \"MODULE\";\n",
+                "1 database",
+            ),
+            (
+                "import { NAME } from \"MODULE\";\nexport { NAME as database };\n",
+                "2 database",
+            ),
+            (
+                "import { NAME as x } from \"MODULE\";\nexport { x as database };\n",
+                "2 database",
+            ),
+            (
+                "import { NAME } from \"MODULE\";\nexport default NAME;\n",
+                "2 default",
+            ),
+        ] {
+            for (name, module, want) in [
+                ("db", "../db", true),
+                ("db", "./d", true),
+                ("pool", "../db", false),
+                ("keep", "../other", false),
+            ] {
+                let c = form.replace("NAME", name).replace("MODULE", module);
+                let r = report_next_to(ext, true, &[(&file, &c)]);
+                let want = match want {
+                    true => vec![format!("{file}:{place}")],
+                    false => vec![],
+                };
+                assert_eq!(places_beside(&r, &file), want, "{ext}: {c}\n{r:#}");
+            }
+        }
+    }
+    for (name, want) in [("db", true), ("pool", false)] {
+        let c = format!("from src.db import {name} as database\n");
+        let r = report_next_to("py", true, &[("src/h/c.py", &c)]);
+        let want: &[&str] = if want {
+            &["src/h/c.py:1 database"]
+        } else {
+            &[]
+        };
+        assert_eq!(places_beside(&r, "src/h/c.py"), want, "{name}: {r:#}");
+    }
+    // A call through the object is judged where it stands, until another file imports it.
+    let caller = "from src.h.c import database\ndef g(req):\n    database.query(req.a)\n";
+    for call in ["database.query(req.a)", "(database).pool.close()"] {
+        let c = format!("from src.db import db as database\ndef f(req):\n    {call}\n");
+        let place = "src/h/c.py:1 database".to_owned();
+        let r = report_next_to("py", true, &[("src/h/c.py", &c)]);
+        assert!(!places(&r).contains(&place), "{call}: {r:#}");
+        let r = report_next_to("py", true, &[("src/h/c.py", &c), ("src/h/b.py", caller)]);
+        assert!(places(&r).contains(&place), "{call}: {r:#}");
+    }
+    // Another name that starts alike is no call through the object.
+    let c = "from src.db import db as database\ndef f(databases):\n    databases.close()\n";
+    let r = report_next_to("py", true, &[("src/h/c.py", c)]);
+    assert_eq!(
+        places_beside(&r, "src/h/c.py"),
+        ["src/h/c.py:1 database"],
+        "{r:#}"
+    );
+}
+
+/// A Python file that calls the new name itself is listed only if another file may take
+/// the name from it.
+#[test]
+fn a_python_import_that_another_file_takes_is_listed() {
+    let c = "from src.files import removeFile as erase\ndef g(req):\n    erase(req.a)\n";
+    for (file, other, top, want) in [
+        (
+            "src/h/c.py",
+            "src/h/b.py",
+            "from src.h.c import erase",
+            true,
+        ),
+        (
+            "src/h/c.py",
+            "src/h/b.py",
+            "from .c import x, erase as e",
+            true,
+        ),
+        ("src/h/c.py", "src/h/b.py", "from .c import *", true),
+        // It writes the name, but it takes another one.
+        (
+            "src/h/c.py",
+            "src/h/b.py",
+            "from .c import other\nerase = 1",
+            false,
+        ),
+        ("src/h/c.py", "src/h/b.py", "from .c import other", false),
+        ("src/h/c.py", "src/h/b.py", "from .d import erase", false),
+        ("src/h/c.py", "src/h/b.py", "from .d import *", false),
+        ("src/h/c.py", "src/h/b.py", "erase = 2 * 3", false),
+        (
+            "src/h/__init__.py",
+            "src/b.py",
+            "from src.h import erase",
+            true,
+        ),
+        (
+            "src/h/__init__.py",
+            "src/h/b.py",
+            "from . import erase",
+            true,
+        ),
+        (
+            "src/h/__init__.py",
+            "src/h/k/b.py",
+            "from .. import erase",
+            true,
+        ),
+        (
+            "src/h/__init__.py",
+            "src/h/k/b.py",
+            "from . import erase",
+            false,
+        ),
+        (
+            "src/h/__init__.py",
+            "src/h/k/__init__.py",
+            "from .. import *",
+            true,
+        ),
+        ("__init__.py", "b.py", "from . import erase", true),
+    ] {
+        let r = report_beside("py", &[(file, c), (other, &format!("{top}\n"))]);
+        let want = match want {
+            true => vec![format!("{file}:1 erase")],
+            false => vec![],
+        };
+        assert_eq!(places(&r), want, "{file}, {other}: {top}\n{r:#}");
+        let rows = r["coverage"]["files"].as_array().unwrap();
+        let row = rows.iter().find(|f| f["path"] == file).unwrap();
+        assert_eq!(
+            row["enumeration_complete"],
+            json!(want.is_empty()),
+            "{top}\n{r:#}"
+        );
+    }
+    // The file itself is not another file.
+    let own = format!("from c import erase as other\n{c}");
+    let r = report_beside("py", &[("src/h/c.py", &own)]);
+    assert_eq!(places(&r), Vec::<String>::new(), "{r:#}");
+    // The module as a value. Which attribute of it is read is not followed.
+    let use_of = |top: &str, code: &str| format!("{top}\ndef k(req):\n    {code}\n");
+    for (file, top, code, want) in [
+        ("src/h/c.py", "from src.h import c", "c.erase(req.a)", true),
+        (
+            "src/h/c.py",
+            "from src.h import c as m",
+            "m.erase(req.a)",
+            true,
+        ),
+        ("src/h/c.py", "from . import c", "c.erase(req.a)", true),
+        ("src/h/c.py", "import src.h.c", "src.h.c.erase(req.a)", true),
+        ("src/h/c.py", "import src.h.c as m", "m.erase(req.a)", true),
+        (
+            "src/h/__init__.py",
+            "from src import h",
+            "h.erase(req.a)",
+            true,
+        ),
+        ("src/h/c.py", "from src.h import c", "c.other(req.a)", false),
+        ("src/h/c.py", "from src.h import c", "c.other(2 * 3)", false),
+        ("src/h/c.py", "import src.h.c as m", "m.other(req.a)", false),
+        ("src/h/c.py", "from src.h import d", "d.erase(req.a)", false),
+        (
+            "src/h/c.py",
+            "import src.h.d",
+            "src.h.d.erase(req.a)",
+            false,
+        ),
+        ("src/h/c.py", "import src.c.d as c", "c.erase(req.a)", false),
+    ] {
+        let r = report_beside("py", &[(file, c), ("src/k/b.py", &use_of(top, code))]);
+        let want = match want {
+            true => vec![format!("{file}:1 erase")],
+            false => vec![],
+        };
+        assert_eq!(places(&r), want, "{file}: {top}, {code}\n{r:#}");
+    }
+    // Both are asked for each import: this file writes the name of one and imports the
+    // module of the other.
+    let d = c.replace("erase", "wipe");
+    let b = use_of("from src.h import c", "c.wipe(req.a)");
+    let r = report_beside(
+        "py",
+        &[("src/h/c.py", c), ("src/h/d.py", &d), ("src/k/b.py", &b)],
+    );
+    assert_eq!(places(&r), Vec::<String>::new(), "{r:#}");
 }
 
 /// KNOWN GAP, see docs/limits.md: a method that is taken as a value is not seen, and the

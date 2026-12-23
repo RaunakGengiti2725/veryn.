@@ -67,19 +67,19 @@ pub(super) const S1_SOURCES: [(&str, &str); 4] = [
 pub(super) const S1_PINS: [(&str, &str); 4] = [
     (
         "javascript",
-        "94636e6acb23e72717d4d243606331930d83bfaf1f1282d4b081c1511ed05dd8",
+        "7f9ea35c94e87fd3546d5b37bc00d024bef451b6993ded376a7ff3f008e219f7",
     ),
     (
         "python",
-        "f0612a03a047d724bcef86f95010da4f043491099fab85b07c3d3f81e268782a",
+        "2244ff954a6cd747ef5e81337c87733e3852f2d39e479a653da18f062e022eca",
     ),
     (
         "tsx",
-        "8d0c317d8127036c2d02cf8b521a339a33a22be2b047e33638cf929255158f9e",
+        "00794a661ae581bd5b8d1d5d6cce43e3d9cfb86a8b84ad63ce1e5f09cd3d7fb1",
     ),
     (
         "typescript",
-        "1d8067fc48a6d06032c717baf34ca4ab6925fddf12aa1513124eec1a24ecc92b",
+        "d81294f1f634630b0b6b84a4fab191199e06579fc4632e84cefd92795e374fa1",
     ),
 ];
 
@@ -147,6 +147,10 @@ const REQUIRED: [&str; 12] = [
     "source",
 ];
 const OPTIONAL: [&str; 3] = ["guard_origin", "loader_symbol", "owner"];
+
+/// Grammars whose handlers load the row they check, so that a proof has a
+/// bound resource.
+pub(super) const LOADING: [&str; 4] = ["javascript", "python", "tsx", "typescript"];
 
 /// The expected source basename for a bound grammar.
 pub(super) fn source_name(grammar: &str) -> Option<&'static str> {
@@ -241,9 +245,15 @@ pub(super) fn parse_with(
                 case.sink
             )));
         }
-        if case.loader_symbol.is_some() != (case.policy == "docflow.loader") {
+        // A lane whose handlers load their row may name the loader in any case;
+        // the owner tests compare the field with the loader calls in the source.
+        if case.loader_symbol.is_none() && case.policy == "docflow.loader"
+            || case.loader_symbol.is_some()
+                && case.policy != "docflow.loader"
+                && !LOADING.contains(&grammar)
+        {
             return Err(where_(
-                "loader_symbol belongs to exactly the loader cases".into(),
+                "loader_symbol belongs to the loader cases and the loading grammars".into(),
             ));
         }
         if case.guard_origin.is_none() != scenario.dynamic_guard() {
@@ -1253,7 +1263,7 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "javascript",
-        "43c2088654231a04c50a8c031c07a2138bb785b13d0f2840afdadf8ae461f55a",
+        "82747098f2f73f5d017a419dea9cb532ad19ee6efefceae7b4998947ce2a7032",
     ),
     (
         "kotlin",
@@ -1265,7 +1275,7 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "python",
-        "c61a85eff44f35038ba85c51b21941a1436b251a9334cb956abcc4d3cf4ae1d8",
+        "6475df63f66a184ac13d6986d96f1cbf2adc372cff56ec44bca358b167a26746",
     ),
     (
         "ruby",
@@ -1281,11 +1291,11 @@ pub(super) const CONTEXT_PINS: [(&str, &str); 19] = [
     ),
     (
         "tsx",
-        "07488c02a92b598209a5bce1b7051598e4ede8d229bd2889e8bc45e26354daed",
+        "aebcd2eadf5b722caee7bec3177fce752eaf8592c72878a1224340186e93f8aa",
     ),
     (
         "typescript",
-        "4941a0a998b58c738d7bc07dbd20b5574bacecfba4601feec439174cfb066a74",
+        "61734ac2130cdf98dff9b40e2bfe8288a55992a2e57da9867d7bce7cf62088aa",
     ),
 ];
 

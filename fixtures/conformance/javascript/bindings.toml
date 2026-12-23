@@ -10,7 +10,7 @@ source = "cases.js"
 entry = "straight"
 policy = "docflow.publish"
 sink = "publish"
-line = 8
+line = 9
 column = 3
 call_column = 3
 site = "publish("
@@ -18,6 +18,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "both_arms"
@@ -25,7 +26,7 @@ source = "cases.js"
 entry = "bothArms"
 policy = "docflow.publish"
 sink = "publish"
-line = 17
+line = 19
 column = 3
 call_column = 3
 site = "publish("
@@ -33,6 +34,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "alias"
@@ -40,7 +42,7 @@ source = "cases.js"
 entry = "alias"
 policy = "docflow.publish"
 sink = "publish"
-line = 23
+line = 26
 column = 3
 call_column = 3
 site = "publish("
@@ -48,6 +50,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "stable_loop"
@@ -55,7 +58,7 @@ source = "cases.js"
 entry = "stableLoop"
 policy = "docflow.publish"
 sink = "publish"
-line = 29
+line = 32
 column = 5
 call_column = 5
 site = "publish("
@@ -70,7 +73,7 @@ source = "cases.js"
 entry = "failureExits"
 policy = "docflow.publish"
 sink = "publish"
-line = 39
+line = 43
 column = 3
 call_column = 3
 site = "publish("
@@ -78,6 +81,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "imported_check"
@@ -85,7 +89,7 @@ source = "cases.js"
 entry = "importedCheck"
 policy = "docflow.publish"
 sink = "publish"
-line = 44
+line = 49
 column = 3
 call_column = 3
 site = "publish("
@@ -93,6 +97,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "ensurePublisher"
 guard_origin = "import { requirePublisher as ensurePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "sql_key"
@@ -100,7 +105,7 @@ source = "cases.js"
 entry = "sqlKey"
 policy = "docflow.sql"
 sink = "execute"
-line = 49
+line = 55
 column = 6
 call_column = 3
 site = "db.execute("
@@ -108,6 +113,7 @@ sink_symbol = "./store.js#db.execute"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "loader_equal"
@@ -115,7 +121,7 @@ source = "cases.js"
 entry = "loaderEqual"
 policy = "docflow.loader"
 sink = "execute"
-line = 55
+line = 61
 column = 6
 call_column = 3
 site = "db.execute("
@@ -131,7 +137,7 @@ source = "cases.js"
 entry = "wrongResource"
 policy = "docflow.publish"
 sink = "publish"
-line = 60
+line = 68
 column = 3
 call_column = 3
 site = "publish("
@@ -139,6 +145,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "wrong_principal"
@@ -146,7 +153,7 @@ source = "cases.js"
 entry = "wrongPrincipal"
 policy = "docflow.publish"
 sink = "publish"
-line = 65
+line = 74
 column = 3
 call_column = 3
 site = "publish("
@@ -154,6 +161,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "one_arm"
@@ -161,7 +169,7 @@ source = "cases.js"
 entry = "oneArm"
 policy = "docflow.publish"
 sink = "publish"
-line = 72
+line = 82
 column = 3
 call_column = 3
 site = "publish("
@@ -169,6 +177,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "rebound"
@@ -176,7 +185,7 @@ source = "cases.js"
 entry = "rebound"
 policy = "docflow.publish"
 sink = "publish"
-line = 78
+line = 90
 column = 3
 call_column = 3
 site = "publish("
@@ -184,6 +193,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "loop_rebound"
@@ -191,7 +201,7 @@ source = "cases.js"
 entry = "loopRebound"
 policy = "docflow.publish"
 sink = "publish"
-line = 84
+line = 96
 column = 5
 call_column = 5
 site = "publish("
@@ -206,7 +216,7 @@ source = "cases.js"
 entry = "failureSwallowed"
 policy = "docflow.publish"
 sink = "publish"
-line = 95
+line = 108
 column = 3
 call_column = 3
 site = "publish("
@@ -214,6 +224,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "sql_wrong_key"
@@ -221,7 +232,7 @@ source = "cases.js"
 entry = "sqlWrongKey"
 policy = "docflow.sql"
 sink = "execute"
-line = 100
+line = 114
 column = 6
 call_column = 3
 site = "db.execute("
@@ -229,6 +240,7 @@ sink_symbol = "./store.js#db.execute"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "loader_other"
@@ -236,7 +248,7 @@ source = "cases.js"
 entry = "loaderOther"
 policy = "docflow.loader"
 sink = "execute"
-line = 107
+line = 121
 column = 6
 call_column = 3
 site = "db.execute("
@@ -252,13 +264,14 @@ source = "cases.js"
 entry = "dynamicCall"
 policy = "docflow.publish"
 sink = "publish"
-line = 112
+line = 127
 column = 3
 call_column = 3
 site = "publish("
 sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "checks[kind]"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "shadowed_check"
@@ -266,7 +279,7 @@ source = "cases.js"
 entry = "shadowedCheck"
 policy = "docflow.publish"
 sink = "publish"
-line = 118
+line = 134
 column = 3
 call_column = 3
 site = "publish("
@@ -274,6 +287,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "distinct_join"
@@ -281,7 +295,7 @@ source = "cases.js"
 entry = "distinctJoin"
 policy = "docflow.publish"
 sink = "publish"
-line = 130
+line = 148
 column = 3
 call_column = 3
 site = "publish("
@@ -289,6 +303,7 @@ sink_symbol = "./store.js#publish"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"
 
 [[case]]
 id = "sql_nonliteral"
@@ -296,7 +311,7 @@ source = "cases.js"
 entry = "sqlNonliteral"
 policy = "docflow.sql"
 sink = "execute"
-line = 135
+line = 154
 column = 6
 call_column = 3
 site = "db.execute("
@@ -304,3 +319,4 @@ sink_symbol = "./store.js#db.execute"
 guard_symbol = "./auth.js#requirePublisher"
 guard_call = "requirePublisher"
 guard_origin = "import { requirePublisher } from \"./auth.js\";"
+loader_symbol = "./store.js#db.loadDocument"

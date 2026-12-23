@@ -163,6 +163,9 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 
 ## tree-sitter/java
 
+- alias: Failed. verdict Unknown, expected EstablishedUnderModel
+- both_arms: Failed. verdict Unknown, expected EstablishedUnderModel
+- distinct_join: Failed. paired controls not passed: both_arms
 - dynamic_call: Failed. causes ["UnsupportedConstruct"]
 - failure_exits: Failed. verdict Unknown, expected EstablishedUnderModel
 - failure_swallowed: Failed. verdict Unknown, expected StaticCandidate
@@ -170,10 +173,20 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 - loader_equal: Failed. verdict Unknown, expected EstablishedUnderModel
 - loader_other: Failed. verdict Unknown, expected StaticCandidate
 - loop_rebound: Failed. paired controls not passed: stable_loop
+- one_arm: Failed. paired controls not passed: both_arms
+- rebound: Failed. paired controls not passed: alias
 - shadowed_check: Failed. causes ["UnsupportedConstruct"]
 - sql_key: Failed. verdict Unknown, expected EstablishedUnderModel
 - sql_nonliteral: Failed. causes ["UnsupportedConstruct"]
 - sql_wrong_key: Failed. verdict Unknown, expected StaticCandidate
+- stable_loop: Failed. verdict Unknown, expected EstablishedUnderModel
+- straight: Failed. verdict Unknown, expected EstablishedUnderModel
+- wrong_principal: Failed. paired controls not passed: straight
+- wrong_resource: Failed. paired controls not passed: straight
+
+## tree-sitter/javascript
+
+- loop_rebound: Failed. paired controls not passed: stable_loop
 - stable_loop: Failed. verdict Unknown, expected EstablishedUnderModel
 
 ## tree-sitter/kotlin
@@ -244,6 +257,11 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 - straight: Failed. verdict Unknown, expected EstablishedUnderModel
 - wrong_principal: Failed. verdict Unknown, expected StaticCandidate
 - wrong_resource: Failed. verdict Unknown, expected StaticCandidate
+
+## tree-sitter/python
+
+- loop_rebound: Failed. paired controls not passed: stable_loop
+- stable_loop: Failed. verdict Unknown, expected EstablishedUnderModel
 
 ## tree-sitter/ruby
 
@@ -336,3 +354,18 @@ Generated from fixtures/conformance/matrix.tsv. Do not edit by hand.
 - straight: NotRun. adapter not connected to the conformance harness
 - wrong_principal: NotRun. adapter not connected to the conformance harness
 - wrong_resource: NotRun. adapter not connected to the conformance harness
+
+## tree-sitter/tsx
+
+- loop_rebound: Failed. paired controls not passed: stable_loop
+- stable_loop: Failed. verdict Unknown, expected EstablishedUnderModel
+
+## tree-sitter/typescript
+
+- loop_rebound: Failed. paired controls not passed: stable_loop
+- stable_loop: Failed. verdict Unknown, expected EstablishedUnderModel
+
+## oxc/typescript
+
+- loop_rebound: Failed. paired controls not passed: stable_loop
+- stable_loop: Failed. verdict Unknown, expected EstablishedUnderModel

@@ -486,6 +486,7 @@ fn cold_event_coverage_is_local() {
         declarations,
         [
             (&json!("check"), &json!("Complete")),
+            (&json!("load"), &json!("Complete")),
             (&json!("save"), &json!("Complete"))
         ]
     );

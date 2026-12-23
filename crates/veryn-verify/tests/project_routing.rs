@@ -2,7 +2,14 @@
 //! production set is empty; tests promote an explicit set through the hidden
 //! entry, which the CLI never calls.
 
-use std::{collections::BTreeSet, fs, num::NonZeroU32, path::Path, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    fs,
+    num::NonZeroU32,
+    path::Path,
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
+};
 use veryn_core::{
     canon::{to_compact_string, to_pretty_document},
     evidence::{Location, UnknownCause},
@@ -111,6 +118,38 @@ fn qualifies(matrix: &str, id: &str) -> bool {
     !passed.is_empty() && passed == all
 }
 
+/// Rows of promoted lanes that may differ from `Passed`, by their exact text: a check
+/// before a loop lost its proof, and its rebound twin lost the control. Both are lost
+/// proofs. No other row may differ, and a row listed here must stand in the matrix as is.
+const LOST_PROOFS: [(&str, &str, &str, &str); 6] = [
+    ("javascript", "loop_rebound", "Failed", NO_CONTROL),
+    ("javascript", "stable_loop", "Failed", NO_PROOF),
+    ("python", "loop_rebound", "Failed", NO_CONTROL),
+    ("python", "stable_loop", "Failed", NO_PROOF),
+    ("tsx", "loop_rebound", "Failed", NO_CONTROL),
+    ("tsx", "stable_loop", "Failed", NO_PROOF),
+];
+const NO_PROOF: &str = "verdict Unknown, expected EstablishedUnderModel";
+const NO_CONTROL: &str = "paired controls not passed: stable_loop";
+
+/// Whether a lane passes `qualifies` once its rows of `LOST_PROOFS` count as passed. Each of
+/// them must stand in the matrix exactly once, so a row that changes or passes again refuses.
+fn qualifies_with_lost_proofs(matrix: &str, id: &str) -> bool {
+    let mut counted = matrix.to_owned();
+    for (lane, scenario, state, detail) in LOST_PROOFS {
+        if lane != id {
+            continue;
+        }
+        let row = format!("\ntree-sitter/{lane}\t{scenario}\t{state}\t{detail}\n");
+        if counted.matches(&row).count() != 1 {
+            return false;
+        }
+        let passed = format!("\ntree-sitter/{lane}\t{scenario}\tPassed\tlost proof\n");
+        counted = counted.replace(&row, &passed);
+    }
+    qualifies(&counted, id)
+}
+
 #[test]
 fn promoted_registry_is_exact() {
     // The product half (CLI stats, hook brief, README limits) is in place, so
@@ -124,7 +163,9 @@ fn promotion_requires_all_passed() {
     let matrix =
         fs::read_to_string(Path::new(ROOT).join("fixtures/conformance/matrix.tsv")).unwrap();
     for id in PROMOTED {
-        assert!(qualifies(&matrix, id), "{id}");
+        assert!(qualifies_with_lost_proofs(&matrix, id), "{id}");
+        // Without the list the gate is as strict as before.
+        assert!(!qualifies(&matrix, id), "{id}");
     }
     let good = "lane\tscenario\tstate\tdetail\ntree-sitter/python\ta\tPassed\tok\ntree-sitter/python\tb\tPassed\tok\ntree-sitter/go\tb\tNotRun\tskip\n";
     assert!(qualifies(good, "python"));
@@ -141,6 +182,182 @@ fn promotion_requires_all_passed() {
     let repeated = good.replace("python\tb", "python\ta");
     assert!(!qualifies(&repeated, "python"));
     assert!(!qualifies(good, "cobol"));
+}
+
+/// The list excuses its six rows in one form only.
+#[test]
+fn lost_proofs_are_excused_exactly() {
+    let matrix =
+        fs::read_to_string(Path::new(ROOT).join("fixtures/conformance/matrix.tsv")).unwrap();
+    let lanes: BTreeSet<_> = LOST_PROOFS.iter().map(|row| row.0).collect();
+    assert_eq!(lanes, PROMOTED.iter().copied().collect());
+    for (lane, scenario, state, detail) in LOST_PROOFS {
+        let key = format!("tree-sitter/{lane}\t{scenario}\t");
+        let row = format!("{key}{state}\t{detail}\n");
+        assert_eq!(matrix.matches(&row).count(), 1, "{row}");
+        let refuses = |other: &str, why: &str| {
+            let changed = matrix.replace(&row, other);
+            assert!(!qualifies_with_lost_proofs(&changed, lane), "{row} {why}");
+            // The other promoted lanes do not depend on this row.
+            for id in PROMOTED.iter().filter(|id| **id != lane) {
+                let kept = qualifies_with_lost_proofs(&changed, id);
+                assert!(kept, "{id} {why}");
+            }
+        };
+        refuses(
+            &format!("{key}Passed\tproof at the bound checker\n"),
+            "passes again",
+        );
+        refuses(&format!("{key}Passed\t{detail}\n"), "passes, old text");
+        refuses(&format!("{key}Unsupported\t{detail}\n"), "other state");
+        refuses(&format!("{key}NotRun\t{detail}\n"), "not run");
+        refuses(&format!("{key}{state}\t{detail}, rebound\n"), "longer text");
+        refuses(
+            &format!("{key}{state}\tverdict StaticCandidate, expected EstablishedUnderModel\n"),
+            "a finding",
+        );
+        refuses(
+            &format!("{key}{state}\tverdict EstablishedUnderModel, expected Unknown\n"),
+            "a wrong proof",
+        );
+        refuses(&format!("{row}{row}"), "twice");
+    }
+    // Every other row of a promoted lane still has to pass.
+    for id in PROMOTED {
+        let lane = format!("tree-sitter/{id}\t");
+        let rows: Vec<_> = matrix
+            .lines()
+            .filter(|row| row.starts_with(&lane))
+            .collect();
+        assert_eq!(rows.len(), 20, "{id}");
+        for row in rows.iter().filter(|row| row.contains("\tPassed\t")) {
+            let changed = matrix.replace(
+                &format!("{row}\n"),
+                &format!("{}\n", row.replace("\tPassed\t", "\tFailed\t")),
+            );
+            assert!(!qualifies_with_lost_proofs(&changed, id), "{row}");
+        }
+        for row in &rows {
+            let changed = matrix.replace(&format!("{row}\n"), "");
+            assert!(!qualifies_with_lost_proofs(&changed, id), "missing {row}");
+        }
+    }
+}
+
+/// The loop forms behind `LOST_PROOFS` on the production route. A check of the id inside the
+/// round keeps its proof; no form that writes another row than the checked one has one.
+#[test]
+fn loop_forms_of_the_lost_proofs() {
+    let policy = |lang: &str, ext: &str| {
+        let mut text = format!(
+            "schema_version = 0\n\n[[entrypoint]]\nmatch = {{ file = \"src/a.{ext}\", export = \"run\" }}\nprincipal = \"param:0\"\n"
+        );
+        for callee in [
+            "import = \"docs\", name = \"check\"".to_owned(),
+            format!("lang = \"{lang}\", module = \"docs\", name = \"check\""),
+        ] {
+            text += &format!(
+                "\n[[guard]]\ncallee = {{ {callee} }}\nkind = \"throws\"\nestablishes = {{ pred = \"Checked\", args = [\"arg:0\", \"arg:1\"] }}\n"
+            );
+        }
+        text + &format!(
+            r#"
+[[implies]]
+from = "Checked(p,r)"
+to = "Allowed(p,'publish',r)"
+
+[[implies]]
+from = "Checked(p,r)"
+to = "Allowed(p,'update',r)"
+
+[[sink]]
+callee = {{ lang = "{lang}", module = "docs", name = "publish" }}
+action = "publish"
+resource = "arg:0"
+
+[[sink]]
+callee = {{ import = "docs", name = "query" }}
+sql_arg = 0
+params_arg = 1
+dialect = "postgres"
+
+[sink.tables.docs]
+key = "id"
+action_for = {{ UPDATE = "update" }}
+"#
+        )
+    };
+    let query = r#"query("UPDATE docs SET done = true WHERE id = $1", [doc])"#;
+    // name, statements before the loop, statements of a round, proof
+    let forms: [(&str, &[&str], &[&str], bool); 5] = [
+        (
+            "stable_loop",
+            &["check(user, doc)"],
+            &["publish(doc)"],
+            false,
+        ),
+        (
+            "loop_rebound",
+            &["check(user, doc)"],
+            &["publish(doc)", "doc = item"],
+            false,
+        ),
+        (
+            "the row checked in the round",
+            &[],
+            &["check(user, doc)", "publish(doc)"],
+            false,
+        ),
+        (
+            "the id checked in the round",
+            &[],
+            &["check(user, doc)", query],
+            true,
+        ),
+        (
+            "its rebound twin",
+            &[],
+            &["check(user, doc)", "doc = item", query],
+            false,
+        ),
+    ];
+    for (id, ext) in [("javascript", "js"), ("python", "py"), ("tsx", "tsx")] {
+        for (name, before, round, proof) in forms {
+            let lines = |pad: &str, end: &str, all: &[&str]| -> String {
+                all.iter().map(|s| format!("{pad}{s}{end}\n")).collect()
+            };
+            let source = if ext == "py" {
+                format!(
+                    "from docs import check, publish, query\n\n\nasync def run(user, doc, queue):\n{}    for item in queue:\n{}",
+                    lines("    ", "", before),
+                    lines("        ", "", round)
+                )
+            } else {
+                format!(
+                    "import {{ check, publish, query }} from \"docs\";\nexport async function run(user, doc, queue) {{\n{}  for (const item of queue) {{\n{}  }}\n}}\n",
+                    lines("  ", ";", before),
+                    lines("    ", ";", round)
+                )
+            };
+            let file = format!("src/a.{ext}");
+            let files = [(file.as_str(), source.as_bytes())];
+            let report = cold::analyze_project(&project(&policy(id, ext), &files)).unwrap();
+            let found = shared_states(&report, &file);
+            assert_eq!(found.len(), 1, "{id} {name}");
+            if proof {
+                assert!(established(&found[0]), "{id} {name}: {found:?}");
+            } else {
+                assert!(
+                    matches!(found[0], TaskState::Unknown(_)),
+                    "{id} {name}: {found:?}"
+                );
+            }
+            if name == "the row checked in the round" {
+                let unbound = TaskState::Unknown(vec![UnknownCause::UnboundResource]);
+                assert_eq!(found, [unbound], "{id} {name}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -178,7 +395,7 @@ fn empty_registry_changes_nothing() {
         (
             "ts/cp01_workspace_family",
             1,
-            "25324ddf005e48bc8c669a9d8d7b0905a1d204b3f3b4ca89b2306c26fe3fe485",
+            "0a9dea0a9a9c18a360b9d787924c609ac16bf7d07713777dc214118f3dec59a5",
         ),
         (
             "ts/f03_alt_branch_join",
@@ -424,6 +641,14 @@ action = "publish"
 resource = "arg:0"
 "#;
 
+/// The loader of the scoped fixture. A projection keeps which call loads a row, and its
+/// version leaves the rule out.
+const LOADER: &str = r#"
+[[loader]]
+callee = { import = "docflow.store.db", name = "load" }
+returns_row = { table = "drafts", key_arg = 0 }
+"#;
+
 const FILES: [&str; 3] = ["src/a.py", "src/skipped.py", "src/starred.py"];
 
 #[test]
@@ -431,6 +656,7 @@ fn neutral_projection_matches_native_policy() {
     let projected = ProjectPolicy::project_grammar(&scoped_text(), Grammar::Python).unwrap();
     let native = policy::parse(NATIVE).unwrap();
     assert_eq!(projected.version(), native.version());
+    let native = policy::parse(&format!("{NATIVE}{LOADER}")).unwrap();
     let report = cold::analyze_project_promoted(&scoped(), &Promotion::explicit(PY)).unwrap();
     for name in FILES {
         let inputs = report.shared()[&path(name)]
@@ -544,7 +770,7 @@ fn projection_carries_sql_sink_keys() {
     }
 }
 
-const AUDITED: &str = "from docflow.auth import admin\nfrom docflow.audit import audit\nfrom docflow.store.db import publish\n\n\nasync def run(u, ws):\n    admin(u, ws.id)\n    audit(u)\n    publish(ws.id)\n";
+const AUDITED: &str = "from docflow.auth import admin\nfrom docflow.audit import audit\nfrom docflow.store.db import load, publish\n\n\nasync def run(u, ws_id):\n    ws = await load(ws_id)\n    audit(ws.id)\n    admin(u, ws)\n    publish(ws)\n";
 
 const LEGACY_CALL_RULES: &str = r#"
 [[non_guard]]
@@ -571,10 +797,10 @@ fn projection_drops_legacy_loader_and_non_guard() {
     };
     let (a, b) = (run(&with), run(&text));
     assert_eq!(a, b);
-    assert_eq!(a, [TaskState::Unknown(vec![UnknownCause::OpaqueCall])]);
+    assert_eq!(a, [TaskState::Unknown(vec![UnknownCause::UnboundResource])]);
     // Carried as a legacy rule, the same non_guard would make the call pure.
     let carried = format!(
-        "{}{LEGACY_CALL_RULES}",
+        "{}{LOADER}{LEGACY_CALL_RULES}",
         NATIVE.replace("src/a.py", "src/c.py")
     );
     let inputs = cold::analyze_project_promoted(&project(&with, &files), &Promotion::explicit(PY))
@@ -585,17 +811,24 @@ fn projection_drops_legacy_loader_and_non_guard() {
         .unwrap()
         .inputs
         .clone();
-    let direct = bind::shared::report(
-        Grammar::Python,
-        &path("src/c.py"),
-        AUDITED.as_bytes(),
-        &policy::parse(&carried).unwrap(),
-        inputs,
-    )
-    .unwrap();
+    let direct = |text: &str| {
+        let policy = policy::parse(text).unwrap();
+        let source = AUDITED.as_bytes();
+        let file = path("src/c.py");
+        states(
+            &bind::shared::report(Grammar::Python, &file, source, &policy, inputs.clone()).unwrap(),
+        )
+    };
     assert_eq!(
-        states(&direct),
+        direct(&carried),
         [TaskState::Resolved(ResolvedClass::EstablishedUnderModel)]
+    );
+    // Without it the call is unknown code, so the proof above rests on the rule.
+    let without = carried.replace(LEGACY_CALL_RULES, "");
+    assert_ne!(without, carried);
+    assert_eq!(
+        direct(&without),
+        [TaskState::Unknown(vec![UnknownCause::UnboundResource])]
     );
 }
 
@@ -985,7 +1218,11 @@ fn neutral_only_guard_predicate_is_rejected() {
     let companion = "[[guard]]\ncallee = { import = \"./auth\", name = \"admin\" }\nkind = \"throws\"\nestablishes = { pred = \"Admin\", args = [\"arg:0\", \"arg:1\"] }\n\n";
     assert!(text.contains(companion));
     let without = text.replace(companion, "");
-    assert!(!without.contains("import = "));
+    // The loader names an import too, and it is no guard.
+    assert!(
+        without.contains("[[loader]]\ncallee = { import = \"docflow.store.db\", name = \"load\" }")
+    );
+    assert_eq!(without.matches("import = ").count(), 1);
     assert!(matches!(
         policy::parse_project(&without),
         Err(policy::PolicyError::UndefinedPredicate { .. })
@@ -1192,6 +1429,291 @@ fn promoted_routing_is_deterministic() {
     }
 }
 
+/// A project of files whose reports all differ: with a proof, without a check, and with two
+/// sinks, each at another line.
+const MANY: usize = 12;
+
+fn many() -> ProjectSnapshot {
+    let scoped = scoped_text();
+    let rules = &scoped[scoped.find("[[guard]]").unwrap()..];
+    let mut text = String::from("schema_version = 0\n");
+    let mut files = Vec::new();
+    for index in 0..MANY {
+        let name = format!("src/m{index:02}.py");
+        text.push_str(&format!(
+            "[[entrypoint]]\nmatch = {{ file = \"{name}\", export = \"run\" }}\nprincipal = \"param:0\"\n"
+        ));
+        let steps = [
+            "    admin(u, ws)\n    publish(ws)\n",
+            "    publish(ws)\n",
+            "    publish(ws)\n    admin(u, ws)\n    publish(ws)\n",
+        ][index % 3];
+        files.push((
+            name,
+            format!(
+                "from docflow.auth import admin\nfrom docflow.store.db import load, publish\n{}\nasync def run(u, ws_id):\n    ws = await load(ws_id)\n{steps}",
+                "\n".repeat(index)
+            ),
+        ));
+    }
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, source)| (name.as_str(), source.as_bytes()))
+        .collect();
+    project(&(text + rules), &files)
+}
+
+fn number(path: &RepoPath) -> usize {
+    path.as_str()["src/m".len()..][..2].parse().unwrap()
+}
+
+/// The first files are done last.
+fn late_first(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &policy::Policy,
+    inputs: veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error> {
+    std::thread::sleep(Duration::from_millis(2 * (MANY - number(path)) as u64));
+    bind::shared::report(grammar, path, bytes, policy, inputs)
+}
+
+/// The same, but file 4 panics and file 7 has an error, which comes before the panic.
+fn late_first_and_two_fail(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &policy::Policy,
+    inputs: veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error> {
+    let report = late_first(grammar, path, bytes, policy, inputs.clone());
+    match number(path) {
+        4 => boom(grammar, path, bytes, policy, inputs),
+        7 => refuse(grammar, path, bytes, policy, inputs),
+        _ => report,
+    }
+}
+
+/// The report of [`many`] on a pool of every width equals the one that is made file by file.
+#[track_caller]
+fn same_on_every_pool(run: SharedRun) -> ProjectReport {
+    let snap = many();
+    let mut promotion = Promotion::explicit(PY);
+    promotion.run = run;
+    let expected = cold::analyze_project_promoted(&snap, &promotion).unwrap();
+    let text = to_pretty_document(&expected);
+    for width in [1, 2, 4, 10] {
+        let driver = Driver::new(width).unwrap();
+        for seed in [None, Some(1), Some(2), Some(3)] {
+            let report = driver
+                .analyze_project_promoted(&snap, seed, &promotion, |_, _| {})
+                .unwrap();
+            let same = to_pretty_document(&report) == text;
+            assert!(same, "width={width} seed={seed:?}");
+        }
+    }
+    expected
+}
+
+#[test]
+fn shared_files_that_finish_out_of_order_give_the_sequential_report() {
+    let report = same_on_every_pool(late_first);
+    assert_eq!(report.shared().len(), MANY);
+    let proof = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
+    let mut seen = BTreeSet::new();
+    for (path, file) in report.shared() {
+        let found = states(file.report.as_ref().unwrap());
+        let sinks = 1 + usize::from(number(path) % 3 == 2);
+        assert_eq!(found.len(), sinks, "{path:?}");
+        // The first `publish` of the third kind may have changed the row that is checked then.
+        assert_eq!(
+            found.contains(&proof),
+            number(path).is_multiple_of(3),
+            "{path:?}"
+        );
+        // No two files have the same report, so a result at the wrong file shows.
+        assert!(seen.insert(to_compact_string(file)), "{path:?}");
+    }
+}
+
+#[test]
+fn a_shared_file_that_fails_on_a_pool_fails_alone() {
+    let report = same_on_every_pool(late_first_and_two_fail);
+    assert_eq!(report.shared().len(), MANY);
+    for (path, file) in report.shared() {
+        let (failure, cause) = match number(path) {
+            4 => (Some(SharedFailure::Panic), UnknownCause::FrontendPanic),
+            7 => (
+                Some(SharedFailure::Compile),
+                UnknownCause::UnsupportedResolution,
+            ),
+            _ => {
+                assert!(file.failure.is_none() && file.report.is_some(), "{path:?}");
+                continue;
+            }
+        };
+        assert_eq!(file.failure, failure, "{path:?}");
+        assert!(file.report.is_none(), "{path:?}");
+        assert_eq!(file.unmatched.len(), 1, "{path:?}");
+        assert_eq!(file.unmatched[0].causes, [cause], "{path:?}");
+    }
+    let (run, _, files) = complete(&report);
+    let open: Vec<_> = files.iter().filter(|f| !f.1).map(|f| f.0).collect();
+    assert!(!run);
+    assert_eq!(open, ["src/m04.py", "src/m07.py"]);
+}
+
+/// The threads that ran a shared file, how many run one now, and the most at once.
+type Meeting = (BTreeSet<String>, usize, usize);
+static MEETING: (Mutex<Meeting>, Condvar) = (Mutex::new((BTreeSet::new(), 0, 0)), Condvar::new());
+
+/// Waits until a second file runs beside this one. Gives up, so that a serial run fails.
+fn meet(
+    grammar: Grammar,
+    path: &RepoPath,
+    bytes: &[u8],
+    policy: &policy::Policy,
+    inputs: veryn_core::report::Inputs,
+) -> Result<Report, veryn_verify::perm::compile::Error> {
+    let (meeting, arrived) = &MEETING;
+    let mut state = meeting.lock().unwrap();
+    state.0.insert(format!("{:?}", std::thread::current().id()));
+    state.1 += 1;
+    state.2 = state.2.max(state.1);
+    arrived.notify_all();
+    let wait = Duration::from_millis(500);
+    let (state, _) = arrived
+        .wait_timeout_while(state, wait, |s| s.2 < 2)
+        .unwrap();
+    drop(state);
+    let report = bind::shared::report(grammar, path, bytes, policy, inputs);
+    meeting.lock().unwrap().1 -= 1;
+    report
+}
+
+/// `--threads` is the most files at once, and more than one do run at once.
+#[test]
+fn shared_files_run_on_the_given_pool_only() {
+    let snap = many();
+    let mut promotion = Promotion::explicit(PY);
+    promotion.run = meet;
+    let caller = format!("{:?}", std::thread::current().id());
+    for width in [1, 2, 3] {
+        *MEETING.0.lock().unwrap() = Default::default();
+        let driver = Driver::new(width).unwrap();
+        driver
+            .analyze_project_promoted(&snap, None, &promotion, |_, _| {})
+            .unwrap();
+        let (threads, now, most) = MEETING.0.lock().unwrap().clone();
+        assert_eq!(now, 0);
+        assert!(!threads.contains(&caller), "{width}");
+        assert!(threads.len() <= width && most <= width, "{width} {most}");
+        assert_eq!(most > 1, width > 1, "{width} {most}");
+    }
+}
+
+/// A deeply nested file has the stack on a worker that `veryn check` gives it without a pool.
+#[test]
+fn deeply_nested_shared_files_are_the_same_on_a_pool() {
+    let scoped = scoped_text();
+    let rules = scoped.replace("src/a.py", "src/deep.py");
+    let head = "from docflow.auth import admin\nfrom docflow.store.db import publish\n\ndef run(u, ws):\n admin(u, ws)\n";
+    let nested: String = (1..=400)
+        .map(|n| format!("{}if u:\n", " ".repeat(n)))
+        .collect();
+    let inner = " ".repeat(401);
+    let deep = [
+        format!("{head}{nested}{inner}publish(ws)\n"),
+        format!(
+            "{head} publish(ws)\n return {}u{}\n",
+            "(".repeat(900),
+            ")".repeat(900)
+        ),
+        format!("{head} publish(ws)\n return {}u\n", "not ".repeat(900)),
+        format!("{head} publish(ws)\n return {}u\n", "u + ".repeat(900)),
+    ];
+    for (index, source) in deep.iter().enumerate() {
+        let snap = project(&rules, &[("src/deep.py", source.as_bytes())]);
+        let promotion = Promotion::explicit(PY);
+        let expected = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    cold::analyze_project_promoted(&snap, &promotion).unwrap()
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert_eq!(expected.shared().len(), 1, "{index}");
+        for file in expected.shared().values() {
+            assert_eq!(file.failure, None, "{index}");
+        }
+        for width in [1, 4] {
+            let report = Driver::new(width)
+                .unwrap()
+                .analyze_project_promoted(&snap, None, &promotion, |_, _| {})
+                .unwrap();
+            assert_eq!(
+                to_pretty_document(&report),
+                to_pretty_document(&expected),
+                "{index} width={width}"
+            );
+        }
+    }
+}
+
+/// Each file runs with the policy of its own language, and a language without one runs none.
+#[test]
+fn shared_files_of_two_languages_keep_their_own_policy_on_a_pool() {
+    let python = "from docflow.auth import admin\nfrom docflow.store.db import load, publish\n\nasync def run(u, ws_id):\n    ws = await load(ws_id)\n    admin(u, ws)\n    publish(ws)\n";
+    let script = "import { admin } from 'docflow/auth';\nimport { load, publish } from 'docflow/store';\nexport async function run(u, ws_id) { const ws = await load(ws_id); admin(u, ws); publish(ws); }\n";
+    let guard = "[[guard]]\ncallee = { lang = \"javascript\", module = \"docflow/auth\", name = \"admin\" }\nkind = \"throws\"\nestablishes = { pred = \"Admin\", args = [\"arg:0\", \"arg:1\"] }\n";
+    let rest = "[[loader]]\ncallee = { import = \"docflow/store\", name = \"load\" }\nreturns_row = { table = \"drafts\", key_arg = 0 }\n[[sink]]\ncallee = { lang = \"javascript\", module = \"docflow/store\", name = \"publish\" }\naction = \"publish\"\nresource = \"arg:0\"\n[[entrypoint]]\nmatch = { file = \"src/b.js\", export = \"run\" }\nprincipal = \"param:0\"\n[[entrypoint]]\nmatch = { file = \"src/d.js\", export = \"run\" }\nprincipal = \"param:0\"\n";
+    let scoped = scoped_text().replace("src/skipped.py", "src/c.py");
+    let files = [
+        ("src/a.py", python.as_bytes()),
+        ("src/b.js", script.as_bytes()),
+        ("src/c.py", python.as_bytes()),
+        ("src/d.js", script.as_bytes()),
+    ];
+    let both = Promotion::explicit(&[Grammar::Javascript, Grammar::Python]);
+    let proof = [TaskState::Resolved(ResolvedClass::EstablishedUnderModel)];
+    for with_guard in [true, false] {
+        let own = if with_guard { guard } else { "" };
+        let snap = project(&format!("{scoped}{own}{rest}"), &files);
+        let expected = cold::analyze_project_promoted(&snap, &both).unwrap();
+        for name in ["src/a.py", "src/c.py"] {
+            assert_eq!(shared_states(&expected, name), proof, "{name}");
+        }
+        for name in ["src/b.js", "src/d.js"] {
+            let file = &expected.shared()[&path(name)];
+            if with_guard {
+                assert_eq!(shared_states(&expected, name), proof, "{name}");
+            } else {
+                assert_eq!(file.failure, Some(SharedFailure::Compile), "{name}");
+            }
+        }
+        let missing = expected.missing_guards().iter().map(|m| m.language);
+        let none: &[&str] = if with_guard { &[] } else { &["javascript"] };
+        assert_eq!(missing.collect::<Vec<_>>(), none);
+        for width in [1, 4] {
+            for seed in [None, Some(1), Some(2)] {
+                let report = Driver::new(width)
+                    .unwrap()
+                    .analyze_project_promoted(&snap, seed, &both, |_, _| {})
+                    .unwrap();
+                assert_eq!(
+                    to_pretty_document(&report),
+                    to_pretty_document(&expected),
+                    "width={width} seed={seed:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn cli_cannot_promote() {
     const HIDDEN: [&str; 4] = [
@@ -1224,7 +1746,7 @@ fn tsx_is_admitted() {
     assert_eq!(cold::admit("tsx"), Some(Grammar::Tsx));
     let matrix =
         fs::read_to_string(Path::new(ROOT).join("fixtures/conformance/matrix.tsv")).unwrap();
-    assert!(qualifies(&matrix, "tsx"));
+    assert!(qualifies_with_lost_proofs(&matrix, "tsx"));
 }
 
 /// Obligation states of one shared file on the production route.

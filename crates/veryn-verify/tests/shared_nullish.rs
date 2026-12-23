@@ -29,13 +29,26 @@ fn src(body: &str) -> String {
 #[derive(Clone, Copy, Debug)]
 enum Want {
     Proof,
+    /// Correct, but a call or a merge between load, check and write costs the proof.
+    Cost,
     Candidate,
     Gap,
     Dynamic,
     Opaque,
 }
 
-use Want::{Candidate, Dynamic, Gap, Opaque, Proof};
+use Want::{Candidate, Cost, Dynamic, Gap, Opaque, Proof};
+
+/// A row that must prove loads `doc`, see [`fixtures::loaded`].
+fn exec_row(g: Grammar, body: &str, want: Want) -> Run {
+    match want {
+        Proof | Cost => {
+            let text = fixtures::loaded(g, &src(body));
+            run(g, fixtures::path(g), &text, &fixtures::policy(g))
+        }
+        _ => exec(g, body),
+    }
+}
 
 fn exec(g: Grammar, body: &str) -> Run {
     run(g, fixtures::path(g), &src(body), &fixtures::policy(g))
@@ -68,6 +81,7 @@ fn single_state(r: &Run) -> Option<&TaskState> {
 fn matches(r: &Run, want: Want) -> bool {
     match want {
         Proof => single_state(r) == Some(&proof()),
+        Cost => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::MayMutation])),
         Candidate => single_state(r) == Some(&TaskState::Resolved(ResolvedClass::StaticCandidate)),
         Dynamic => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::DynamicCall])),
         Opaque => single_state(r) == Some(&TaskState::Unknown(vec![UnknownCause::OpaqueCall])),
@@ -82,16 +96,19 @@ fn matches(r: &Run, want: Want) -> bool {
 }
 
 fn check_table(table: &[(&str, Want)]) {
+    let mut wrong = Vec::new();
     for g in GRAMMARS {
         for &(body, want) in table {
-            let r = exec(g, body);
-            assert!(
-                matches(&r, want),
-                "{g:?} body {body:?}: want {want:?}, observed {:?}",
-                r.outcomes
-            );
+            let r = exec_row(g, body, want);
+            if !matches(&r, want) {
+                let state = single_state(&r);
+                wrong.push(format!(
+                    "{g:?} body {body:?}: want {want:?}, observed {state:?}"
+                ));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Bodies whose guard runs only on a short-circuit edge, or not as a plain
@@ -147,7 +164,12 @@ const NEVER_PROVES: [(&str, Want); 39] = [
 ];
 
 /// Bodies whose guard runs unconditionally before the sink.
-const CONTROLS: [(&str, Want); 15] = [
+const CONTROLS: [(&str, Want); 19] = [
+    // The same calls before the check cost nothing.
+    ("auth?.y(1); requirePublisher(user, doc);", Proof),
+    ("auth.y(1); requirePublisher(user, doc);", Proof),
+    ("auth?.other(1); requirePublisher(user, doc);", Proof),
+    ("auth.other(1); requirePublisher(user, doc);", Proof),
     ("requirePublisher(user, doc);", Proof),
     // `await` is not lowered yet. Pinned so the milestone that adds it
     // migrates this row.
@@ -155,13 +177,13 @@ const CONTROLS: [(&str, Want); 15] = [
     ("x?.y; requirePublisher(user, doc);", Proof),
     ("const r = x ?? 1; requirePublisher(user, doc);", Proof),
     ("requirePublisher(user, doc) ?? x;", Proof),
-    ("requirePublisher(user, doc); auth?.y(1);", Proof),
-    ("requirePublisher(user, doc); auth.y(1);", Proof),
-    ("requirePublisher(user, doc); auth?.other(1);", Proof),
-    ("requirePublisher(user, doc); auth.other(1);", Proof),
+    ("requirePublisher(user, doc); auth?.y(1);", Cost),
+    ("requirePublisher(user, doc); auth.y(1);", Cost),
+    ("requirePublisher(user, doc); auth?.other(1);", Cost),
+    ("requirePublisher(user, doc); auth.other(1);", Cost),
     // The guard runs inside an argument, and the call receives only a number.
-    ("auth.y(requirePublisher(user, doc) ? 1 : 2);", Proof),
-    ("requirePublisher(user, doc)?.x;", Proof),
+    ("auth.y(requirePublisher(user, doc) ? 1 : 2);", Cost),
+    ("requirePublisher(user, doc)?.x;", Cost),
     ("auth.requirePublisher(user, doc);", Proof),
     ("const r = requirePublisher(user, doc) ?? x;", Proof),
     ("x ?? k; requirePublisher(user, doc);", Proof),
@@ -240,7 +262,7 @@ fn want_kinds_are_exclusive() {
         ("(requirePublisher ?? x)(user, doc);", Dynamic),
     ] {
         for g in GRAMMARS {
-            let r = exec(g, body);
+            let r = exec_row(g, body, want);
             for other in [Proof, Candidate, Gap, Dynamic] {
                 let same = std::mem::discriminant(&other) == std::mem::discriminant(&want);
                 assert_eq!(

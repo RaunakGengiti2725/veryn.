@@ -424,10 +424,26 @@ pub const MORE_CONSERVATIVE: &[(&str, &str)] = &[
         "owners-gapped TSX 7:3",
         "any gap in a function makes the shared export table opaque, so the entry is not matched in this file",
     ),
+    (
+        "L-after-optional-early TS 8:3",
+        "the optional call stands between the check and the query, so the shared route is Unknown; Oxc gives a candidate",
+    ),
+    (
+        "L-after-optional-early TSX 8:3",
+        "the optional call stands between the check and the query, so the shared route is Unknown; Oxc gives a candidate",
+    ),
 ];
 
 /// Pairs where both routes are Unknown with different cause sets.
 pub const CAUSE_DIFFERENCE: &[(&str, &str)] = &[
+    (
+        "L-finally-early TS 10:5",
+        "the finally stands between the check and the query, which costs the proof on the shared route; Oxc gaps the finally",
+    ),
+    (
+        "L-finally-early TSX 10:5",
+        "the finally stands between the check and the query, which costs the proof on the shared route; Oxc gaps the finally",
+    ),
     (
         "E-optional-sink TS 7:3",
         "the shared route keeps the optional sink call in its IR with no trusted target, so the call also adds OpaqueCall; both routes add UnsupportedConstruct for the optional call",
@@ -540,15 +556,13 @@ impl GapEntry {
     }
 }
 
-const FINALLY: &str = "the guard dominates the try; the finally body runs on both the normal and the \
-     throwing completion of pick(), and the shared route lowers both entries, so the fact holds on \
-     each; the literal slots belong to the kept query call (re-keyed by call index and instruction). \
-     The Python twin proves too (10:9).";
+const FINALLY: &str = "the row is loaded and checked inside the finally, before the query, so the fact \
+     holds on every entry of it; the shared route lowers the finally and Oxc gaps it. The Python twin \
+     proves too (10:9).";
 
-const AFTER_OPTIONAL: &str = "the guard admin(u, ws.id) runs unconditionally before the optional \
-     call, and short-circuiting that call skips only the call itself, so the fact holds at the \
-     query on both outcomes; the optional call has no trusted target, so it can neither guard nor \
-     kill the fact";
+const AFTER_OPTIONAL: &str = "the row is loaded and checked after the optional call, and \
+     short-circuiting that call skips only the call itself, so the fact holds at the query on both \
+     outcomes; Oxc keeps a candidate";
 const SKIPPED_GUARD: &str = "the optional guard call has no trusted target (it may be skipped), so \
      the shared route never counts it as a guard and gives a candidate whose path witness ends at \
      the sink with the guard missing; the twin without `?.` proves on both routes";
@@ -581,7 +595,7 @@ pub const SHARED_RESOLVES_OXC_GAP: &[GapEntry] = &[
         at: "8:3",
         shared: "Proof",
         twin: "L-after-optional-twin",
-        witness: &["7:3 branch true", "8:3 no derivation for ws#0.id@b3"],
+        witness: &["6:3 branch true", "8:3 no derivation for ws#1.id@0"],
         reason: AFTER_OPTIONAL,
     },
     GapEntry {
@@ -590,7 +604,7 @@ pub const SHARED_RESOLVES_OXC_GAP: &[GapEntry] = &[
         at: "8:3",
         shared: "Proof",
         twin: "L-after-optional-twin",
-        witness: &["7:3 branch true", "8:3 no derivation for ws#0.id@b3"],
+        witness: &["6:3 branch true", "8:3 no derivation for ws#1.id@0"],
         reason: AFTER_OPTIONAL,
     },
     GapEntry {
@@ -599,7 +613,7 @@ pub const SHARED_RESOLVES_OXC_GAP: &[GapEntry] = &[
         at: "7:3",
         shared: "StaticCandidate",
         twin: "C6",
-        witness: &["6:3 branch true", "7:3 no derivation for doc#0"],
+        witness: &["6:28 branch true", "7:3 no derivation for doc#1"],
         reason: SKIPPED_GUARD,
     },
     GapEntry {
@@ -608,7 +622,7 @@ pub const SHARED_RESOLVES_OXC_GAP: &[GapEntry] = &[
         at: "7:3",
         shared: "StaticCandidate",
         twin: "C6",
-        witness: &["6:3 branch true", "7:3 no derivation for doc#0"],
+        witness: &["6:28 branch true", "7:3 no derivation for doc#1"],
         reason: SKIPPED_GUARD,
     },
     GapEntry {
@@ -617,7 +631,7 @@ pub const SHARED_RESOLVES_OXC_GAP: &[GapEntry] = &[
         at: "7:3",
         shared: "StaticCandidate",
         twin: "E-optional-member-guard-twin",
-        witness: &["6:3 branch true", "7:3 no derivation for doc#0"],
+        witness: &["6:28 branch true", "7:3 no derivation for doc#1"],
         reason: SKIPPED_GUARD,
     },
     GapEntry {
@@ -626,7 +640,7 @@ pub const SHARED_RESOLVES_OXC_GAP: &[GapEntry] = &[
         at: "7:3",
         shared: "StaticCandidate",
         twin: "E-optional-member-guard-twin",
-        witness: &["6:3 branch true", "7:3 no derivation for doc#0"],
+        witness: &["6:28 branch true", "7:3 no derivation for doc#1"],
         reason: SKIPPED_GUARD,
     },
 ];
@@ -638,6 +652,32 @@ const WRONG_ROW: &str = "the query binds a key the guard never checked";
 /// The negative controls of the entries above: shared refutes where Oxc
 /// gaps the construct. They pair only as StaticCandidate, never as a proof.
 pub const SHARED_REFUTES_OXC_GAP: &[GapEntry] = &[
+    GapEntry {
+        row: "N-finally-other-check",
+        lang: "TS",
+        at: "10:5",
+        shared: "StaticCandidate",
+        twin: "",
+        witness: &[
+            "7:5 completion normal",
+            "6:3 finally enter normal",
+            "10:5 no derivation for %t#5.id@0",
+        ],
+        reason: WRONG_ROW,
+    },
+    GapEntry {
+        row: "N-finally-other-check",
+        lang: "TSX",
+        at: "10:5",
+        shared: "StaticCandidate",
+        twin: "",
+        witness: &[
+            "7:5 completion normal",
+            "6:3 finally enter normal",
+            "10:5 no derivation for %t#5.id@0",
+        ],
+        reason: WRONG_ROW,
+    },
     GapEntry {
         row: "N-finally-guard-in-try",
         lang: "TS",

@@ -256,21 +256,26 @@ fn action_rejects_latest_and_glob_versions() {
     validate(
         "version",
         "VERSION",
-        &["v0.1.0", "v1.2.3-rc.1"],
+        &["v0.1.0", "v1.0.0-preview.1", "v1.2.3-rc.1"],
         &[
             "latest", "", "*", "v1.0.0*", "v1 0", "../x", "-v1", ".tag", "_tag", "v/1",
         ],
-        "veryn action: version must be a release tag such as v0.1.0",
+        "veryn action: version must be a release tag such as v1.0.0-preview.1",
     );
 }
 
 const ACTION_EXAMPLES: [(&str, &str, &str, &str); 2] = [
-    ("action/action.yml", "docs/ci.md", "action", "v0.1.0"),
+    (
+        "action/action.yml",
+        "docs/ci.md",
+        "action",
+        "v1.0.0-preview.1",
+    ),
     (
         "action/comment/action.yml",
         "action/README.md",
         "action/comment",
-        "<release-tag>",
+        "v1.0.0-preview.1",
     ),
 ];
 

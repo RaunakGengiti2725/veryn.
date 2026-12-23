@@ -3,7 +3,7 @@
 //! the same table: the call keeps an obligation, `Unknown([UnsupportedSql])`,
 //! and is neither proven nor a finding. Inert inputs.
 use veryn_core::{
-    evidence::UnknownCause::{InterproceduralNotSupported, UnsupportedSql},
+    evidence::UnknownCause::{InterproceduralNotSupported, MayMutation, UnsupportedSql},
     id::RepoPath,
     snapshot::{FileEntry, Language, PolicySource, Snapshot},
     task::{
@@ -198,7 +198,9 @@ fn states(
 }
 
 /// One statement on both routes, with both parameter forms, in the handler and
-/// in a helper. `want` and `in_helper` are the obligations of the two cases.
+/// in a helper. `want` and `in_helper` are the obligations of the two cases. A proof in
+/// `in_helper` stands for a right statement: only a check and a statement that both stand
+/// in the handler leave a proof, so there the answer is Unknown.
 #[track_caller]
 fn check(
     tables: &str,
@@ -211,6 +213,9 @@ fn check(
         for varargs in [false, true] {
             for (helper, want) in [(false, want), (true, in_helper)] {
                 let mut want = want.to_vec();
+                for (_, state) in want.iter_mut().filter(|(_, s)| helper && *s == PROOF) {
+                    *state = TaskState::Unknown(vec![MayMutation]);
+                }
                 // Python keeps the obligation of the helper beside the one
                 // lifted to its caller; TypeScript replaces it.
                 if helper && route == Route::Python && want.iter().any(|(f, _)| *f == "run") {
@@ -248,6 +253,15 @@ fn unclear(tables: &str, statement: &str, params: &str) {
 #[track_caller]
 fn judged(tables: &str, statement: &str, params: &str) {
     let want = [("run", PROOF)];
+    check(tables, &["id"], (statement, params), &want, &want);
+    let want = [("run", CANDIDATE)];
+    check(tables, &[], (statement, params), &want, &want);
+}
+
+/// The guard is judged, but it does not cover all that the statement reads.
+#[track_caller]
+fn unproven(tables: &str, statement: &str, params: &str) {
+    let want = [("run", refused())];
     check(tables, &["id"], (statement, params), &want, &want);
     let want = [("run", CANDIDATE)];
     check(tables, &[], (statement, params), &want, &want);
@@ -438,10 +452,11 @@ fn join_beside_a_guarded_table_ignores_case() {
     let declared = format!(
         "{undeclared}reference = {{ kinds = [\"SELECT\"], reason = \"public catalogue\" }}\n"
     );
-    // Without the join, and with a table outside the policy, the guard counts.
+    // Without the join the guard counts. A table outside the policy is not taken
+    // for `shares`: a missing guard is still found.
     judged(&undeclared, "SELECT name FROM items WHERE id = $1", "id");
-    judged(&undeclared, &join("others"), "id");
-    judged(&undeclared, &join("old_shares"), "id");
+    unproven(&undeclared, &join("others"), "id");
+    unproven(&undeclared, &join("old_shares"), "id");
     for name in [
         "shares",
         "SHARES",

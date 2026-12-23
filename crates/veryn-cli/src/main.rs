@@ -278,15 +278,29 @@ fn print_info(text: &str) -> ExitCode {
     }
 }
 
+const SHORT_HELP: &str = "veryn. Review your changes locally.
+
+  veryn          Check changes and save a map
+  veryn open     Open the last map
+  veryn why      Check again and explain the result
+  veryn --agent  Print a short review for an agent
+  veryn --json   Print the full result as JSON
+  veryn setup    Set up hooks for this project";
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [arg] if arg == "--version" || arg == "-V" => {
             return print_info(concat!("veryn ", env!("CARGO_PKG_VERSION")));
         }
-        [arg] if arg == "--help" || arg == "-h" || arg == "help" => {
-            return print_info(&USAGE.join("\n"));
-        }
+        [] => return check::simple::review(false),
+        [arg] if arg == "open" => return check::simple::open(),
+        [arg] if arg == "why" => return check::simple::review(true),
+        [arg] if arg == "--agent" => return check::alias(true),
+        [arg] if arg == "--json" => return check::alias(false),
+        [arg] if arg == "setup" => return hook::setup(),
+        [arg] if arg == "--help" || arg == "-h" || arg == "help" => return print_info(SHORT_HELP),
+        [cmd, scope] if cmd == "help" && scope == "all" => return print_info(&USAGE.join("\n")),
         [command, flag] if flag == "--help" || flag == "-h" => {
             for line in USAGE.iter().flat_map(|usage| usage.lines()) {
                 // The second hook synopsis is indented under the first.

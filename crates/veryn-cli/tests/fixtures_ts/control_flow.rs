@@ -9,6 +9,8 @@ pub(super) const NAMES: [&str; 6] = [
     "switch_fallthrough",
     "switch_fallthrough_twin",
 ];
+/// Right handlers that are Unknown.
+const WITHHELD: [&str; 2] = ["loop_guard", "switch_fallthrough"];
 const FILE: &str = "src/workspace.ts";
 const GUARD: &str = "requireWorkspaceAdmin";
 const SINK: &str = "saveWorkspace";
@@ -28,9 +30,9 @@ fn expected(name: &str, verified: &Output) -> Document {
     let twin = name.ends_with("_twin");
     let base = name.strip_suffix("_twin").unwrap_or(name);
     let (resource, guards, proof, branch, miss): (_, &[&str], _, _, _) = match base {
-        "label_exit" => ("ws#0", &["7:13", "10:11"], "12:9", "6:9", "11:9"),
-        "loop_guard" => ("other#0", &["5:9"], "8:11", "6:10", "8:11"),
-        "switch_fallthrough" => ("ws#0", &["7:13", "9:16"], "10:13", "6:10", "9:13"),
+        "label_exit" => ("ws#0", &["8:13", "11:11"], "13:9", "7:9", "12:9"),
+        "loop_guard" => ("other#0", &["7:9"], "10:11", "8:10", "10:11"),
+        "switch_fallthrough" => ("ws#0", &["8:13", "10:16"], "11:13", "7:10", "10:13"),
         _ => panic!("unexpected fixture {name}"),
     };
     let switch = base == "switch_fallthrough";
@@ -42,14 +44,24 @@ fn expected(name: &str, verified: &Output) -> Document {
         resource_binding: "arg-role:arg:0".into(),
     };
     let id = cases::obligation_id(&root, SINK, &stable);
+    // A switch or a loop between an awaited check and the write costs the proof of a
+    // right handler.
+    let withheld = !twin && WITHHELD.contains(&base);
     let class = if twin {
         "StaticCandidate"
+    } else if withheld {
+        "Unknown"
     } else {
         "EstablishedUnderModel"
     };
     let guard = |ordinal| Site {
         ordinal,
         ..site(&root, "guard", GUARD)
+    };
+    let causes: Vec<String> = if withheld {
+        vec!["MayMutation".into()]
+    } else {
+        vec![]
     };
     let digest = &verified.doc.obligations[0].evidence[0];
     let evidence = Evidence {
@@ -58,7 +70,7 @@ fn expected(name: &str, verified: &Output) -> Document {
         obligation: id.clone(),
         class: class.into(),
         checker: "perm-dataflow/0".into(),
-        assumptions: if twin {
+        assumptions: if twin || withheld {
             vec![]
         } else {
             [
@@ -76,8 +88,8 @@ fn expected(name: &str, verified: &Output) -> Document {
         bounds: (),
         witness_extent: (),
         witness_trace: (),
-        coverage: if twin { "None" } else { "Complete" }.into(),
-        fact_origins: if twin {
+        coverage: if twin || withheld { "None" } else { "Complete" }.into(),
+        fact_origins: if twin || withheld {
             vec![]
         } else {
             guards
@@ -104,24 +116,28 @@ fn expected(name: &str, verified: &Output) -> Document {
         }),
         near_misses: if name == "loop_guard_twin" {
             vec![Miss {
-                at: at("5:9"),
+                at: at("7:9"),
                 guard: guard(0),
                 covers: "ws#0".into(),
             }]
         } else {
             vec![]
         },
-        unknown_causes: vec![],
+        unknown_causes: causes.clone(),
     };
     let finding = Finding {
         id,
         stable_requirement: stable,
         requirement: Need {
             pred: "Allowed".into(),
-            principal: Some("user#0".into()),
+            principal: (!withheld).then(|| "user#0".into()),
             action: "update".into(),
-            resource: Some(resource.into()),
-            candidates: vec![resource.into()],
+            resource: (!withheld).then(|| resource.into()),
+            candidates: if withheld {
+                vec![]
+            } else {
+                vec![resource.into()]
+            },
         },
         slice_root: root.clone(),
         site: Sink {
@@ -130,14 +146,18 @@ fn expected(name: &str, verified: &Output) -> Document {
             ordinal: 0,
             at: at(if twin { miss } else { proof }),
         },
-        state: State::Resolved(class.into()),
+        state: if withheld {
+            State::Unknown(causes)
+        } else {
+            State::Resolved(class.into())
+        },
         evidence: vec![evidence],
         taints: vec![],
     };
     // Equality at each switch case is unsupported. Both branch edges are
     // modeled and neither diagnostic is an unknown cause at the sink.
     let unknowns = if switch {
-        ["6:10", if twin { "8:10" } else { "9:10" }]
+        ["7:10", if twin { "9:10" } else { "10:10" }]
             .map(|pos| Diagnostic {
                 path: FILE.into(),
                 function: Some(root.clone()),
@@ -164,6 +184,10 @@ fn expected(name: &str, verified: &Output) -> Document {
         functions: vec![
             Function {
                 key: key("src/auth.ts", GUARD),
+                coverage: "Complete".into(),
+            },
+            Function {
+                key: key("src/db.ts", "loadWorkspace"),
                 coverage: "Complete".into(),
             },
             Function {
@@ -212,8 +236,12 @@ fn structural_twins() {
         assert!(!a.id.is_empty());
         assert_eq!(a.id, b.id);
         assert_eq!(a.stable_requirement, b.stable_requirement);
-        assert_eq!(a.requirement, b.requirement);
-        assert_eq!(a.state, State::Resolved("EstablishedUnderModel".into()));
+        if WITHHELD.contains(proof) {
+            assert_eq!(a.state, State::Unknown(vec!["MayMutation".into()]));
+        } else {
+            assert_eq!(a.requirement, b.requirement);
+            assert_eq!(a.state, State::Resolved("EstablishedUnderModel".into()));
+        }
         assert_eq!(b.state, State::Resolved("StaticCandidate".into()));
     }
 }
@@ -230,6 +258,7 @@ fn structural_rejects_mutations() {
         reject(|d| d.inputs.snapshot.clear());
         reject(|d| d.inputs.policy_version.clear());
         reject(|d| d.functions[2].coverage.clear());
+        reject(|d| d.functions[3].coverage.clear());
         reject(|d| {
             d.coverage.files.pop();
         });
@@ -238,8 +267,15 @@ fn structural_rejects_mutations() {
         reject(|d| d.obligations[0].slice_root.disambiguator += 1);
         reject(|d| d.obligations[0].site.ordinal += 1);
         reject(|d| d.obligations[0].site.at = at("1:1"));
-        reject(|d| d.obligations[0].requirement.resource = None);
-        reject(|d| d.obligations[0].requirement.principal = None);
+        // The withheld row has neither, so there a value is the change.
+        reject(|d| {
+            let resource = &mut d.obligations[0].requirement.resource;
+            *resource = resource.is_none().then(|| "ws#0".into());
+        });
+        reject(|d| {
+            let principal = &mut d.obligations[0].requirement.principal;
+            *principal = principal.is_none().then(|| "user#0".into());
+        });
         reject(|d| d.obligations[0].requirement.action.clear());
         reject(|d| d.obligations[0].stable_requirement.pred.clear());
         reject(|d| d.obligations[0].evidence[0].id.clear());
@@ -291,6 +327,11 @@ fn structural_rejects_mutations() {
                     .steps[0]
                     .at = at("1:1")
             });
+        } else if WITHHELD.contains(&name) {
+            reject(|d| d.obligations[0].state = State::Resolved("EstablishedUnderModel".into()));
+            reject(|d| d.obligations[0].state = State::Resolved("StaticCandidate".into()));
+            reject(|d| d.obligations[0].state = State::Unknown(vec![]));
+            reject(|d| d.obligations[0].evidence[0].unknown_causes.clear());
         } else {
             reject(|d| d.obligations[0].state = State::Resolved("StaticCandidate".into()));
             reject(|d| d.obligations[0].evidence[0].assumptions.clear());

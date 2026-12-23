@@ -170,3 +170,207 @@ dependency versions, not identical binary bytes across hosts.
         assert!(!doc.to_ascii_lowercase().contains(claim));
     }
 }
+
+#[test]
+fn preview_tag_matches_the_binary_and_only_stages_release_archives() {
+    let text = workflow();
+    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(tag, "v1.0.0-preview.1");
+    for (manifest, guide) in [
+        ("action/action.yml", "docs/ci.md"),
+        ("action/comment/action.yml", "action/README.md"),
+    ] {
+        assert!(read(guide).contains(&format!("          version: {tag}\n")));
+        assert!(read(manifest).contains(&format!("description: Release tag, such as {tag}.")));
+    }
+    assert_eq!(text.matches("RELEASE_TAG:").count(), 1);
+    assert!(text.contains(&format!("\n  RELEASE_TAG: {tag}\n")));
+    let (_, publish) = text.split_once("\n  publish:\n").unwrap();
+    assert!(publish.contains("\n    needs: [smoke, first-map]\n"));
+    assert!(publish.contains(r#"[[ "$GITHUB_REF_NAME" == "$RELEASE_TAG" ]] || exit 1"#));
+    assert!(publish.contains(r#"files+=("$dir/$archive" "$dir/$archive.sha256")"#));
+    assert_eq!(text.matches("gh release ").count(), 1);
+    assert!(!text.contains("npm publish"));
+    assert!(!text.contains("brew "));
+    assert!(text.contains("  npm-pack:\n    if: github.ref_type != 'tag'\n"));
+}
+
+#[test]
+fn fresh_runners_smoke_every_download_before_drafting() {
+    let text = workflow();
+    let smoke = text
+        .split_once("\n  smoke:\n")
+        .unwrap()
+        .1
+        .split_once("\n  npm-pack:\n")
+        .unwrap()
+        .0;
+    assert!(smoke.starts_with("    needs: build\n"));
+    assert!(!smoke.contains("continue-on-error"));
+    assert!(!smoke.contains("if:"));
+    assert!(!smoke.contains("cargo "));
+    let mut checked = smoke
+        .lines()
+        .filter_map(|line| line.strip_prefix("            target: "))
+        .collect::<Vec<_>>();
+    checked.sort_unstable();
+    let mut expected = TARGETS;
+    expected.sort_unstable();
+    assert_eq!(checked, expected);
+
+    let mut remaining = smoke;
+    for step in [
+        "actions/download-artifact@",
+        "name: veryn-${{ matrix.target }}",
+        "set -euo pipefail",
+        r#"archive="veryn-$RELEASE_TAG-$TARGET.tar.gz""#,
+        r#"cmp - "$archive.sha256""#,
+        r#"tar -xzf "$archive" -C "$clean""#,
+        r#"cd "$clean""#,
+        "*) exit 1 ;;",
+        "version=$(./veryn --version)",
+        r#"[[ "$version" == "veryn ${RELEASE_TAG#v}" ]] || exit 1"#,
+        r#"./veryn analyze "$fixture" --format json --pretty --threads 1 > actual.json"#,
+        r#"cmp "$fixture/expected.json" actual.json"#,
+    ] {
+        remaining = remaining
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing {step}"))
+            .1;
+    }
+}
+
+#[test]
+fn first_map_checks_local_archives_on_native_runners() {
+    let text = workflow();
+    let job = text
+        .split_once("\n  first-map:\n")
+        .unwrap()
+        .1
+        .split_once("\n  smoke:\n")
+        .unwrap()
+        .0;
+    for forbidden in [
+        "continue-on-error",
+        "if:",
+        "permissions:",
+        "merge-multiple: true",
+        "github.token",
+    ] {
+        assert!(!job.contains(forbidden), "{forbidden}");
+    }
+    for line in [
+        "    needs: build",
+        "      fail-fast: false",
+        "    runs-on: ${{ matrix.runner }}",
+        "    timeout-minutes: 10",
+        "      TARGET: ${{ matrix.target }}",
+        "          persist-credentials: false",
+        "          pattern: veryn-*",
+        "          path: dist",
+        "          set -euo pipefail",
+    ] {
+        assert!(job.lines().any(|s| s == line), "missing {line}");
+    }
+    let matrix = job
+        .split_once("        include:\n")
+        .unwrap()
+        .1
+        .split_once("    runs-on:")
+        .unwrap()
+        .0;
+    let expected: String = ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-latest"]
+        .into_iter()
+        .zip(TARGETS)
+        .map(|(runner, target)| {
+            format!("          - runner: {runner}\n            target: {target}\n")
+        })
+        .collect();
+    assert_eq!(matrix, expected);
+    let actions = |s: &str| s.trim().strip_prefix("- uses: ").map(String::from);
+    let actual: Vec<_> = job.lines().filter_map(actions).collect();
+    let smoke = text
+        .split_once("\n  smoke:\n")
+        .unwrap()
+        .1
+        .split_once("\n  npm-pack:\n")
+        .unwrap()
+        .0;
+    assert_eq!(actual.len(), 2);
+    assert_eq!(
+        actual,
+        smoke.lines().filter_map(actions).collect::<Vec<_>>()
+    );
+    assert!(actual[0].starts_with("actions/checkout@"));
+    assert!(actual[1].starts_with("actions/download-artifact@"));
+    let mut rest = job;
+    for step in [
+        r#"python3 -I scripts/pin-installer.py "$RELEASE_TAG" dist > "$installer""#,
+        r#"python3 -I tests/first_map.py "$installer" "$archive""#,
+        "--installer-sha",
+        "--archive-sha",
+        "--binary-sha",
+        "--root",
+    ] {
+        rest = rest
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing {step}"))
+            .1;
+    }
+}
+
+#[test]
+fn linux_builds_check_the_glibc_floor_before_packaging() {
+    let release = workflow();
+    let build = release.split_once("\n  first-map:\n").unwrap().0;
+    let ci = read(".github/workflows/ci.yml");
+    let debian = ci.split_once("\n  first-map-arm64:\n").unwrap().1;
+    for (target, runner) in TARGETS.iter().zip(["ubuntu-24.04", "ubuntu-24.04-arm"]) {
+        assert!(build.contains(&format!(
+            "- target: {target}\n            runner: {runner}\n"
+        )));
+        assert!(release.contains(&format!(
+            "- runner: {runner}\n            target: {target}\n"
+        )));
+    }
+    assert!(build.contains("if: matrix.target == 'aarch64-unknown-linux-gnu'"));
+    assert!(!release.contains("debian:12"));
+    assert!(debian.contains("runs-on: ubuntu-24.04-arm"));
+    assert!(debian.contains("TARGET: aarch64-unknown-linux-gnu"));
+    for job in [build, debian] {
+        assert!(!job.contains("continue-on-error"));
+        let mut rest = job;
+        for step in [
+            r#"sysroot=$(rustc +1.100.1 --print sysroot)"#,
+            r#"lld="$sysroot/lib/rustlib/$TARGET/bin/gcc-ld/ld.lld""#,
+            r#"test -x "$lld""#,
+            r#"echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV""#,
+            r#"echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=--ld-path=$lld" >> "$GITHUB_ENV""#,
+            r#"cargo +1.100.1 build --release --locked -p veryn-cli --bin veryn --target "$TARGET""#,
+        ] {
+            rest = rest
+                .split_once(step)
+                .unwrap_or_else(|| panic!("missing {step}"))
+                .1;
+        }
+    }
+    let (before, _) = build
+        .split_once("Package binary and compute SHA-256")
+        .unwrap();
+    let (_, guard) = before
+        .split_once("if: endsWith(matrix.target, '-unknown-linux-gnu')")
+        .unwrap();
+    assert!(guard.contains("set -euo pipefail"));
+    assert!(guard.contains("LC_ALL=C readelf -VW \"target/$TARGET/release/veryn\" |\n            python3 -I tests/installer.py --check-glibc"));
+    assert!(debian.contains("docker run --rm --network none --read-only --platform linux/arm64"));
+    assert!(debian.contains("debian:12"));
+    assert!(debian.contains(r#"test "$(./veryn --version)" = "veryn $1""#));
+    assert!(debian.contains(r#"./veryn analyze "$2" --format json --pretty --threads 1"#));
+    assert!(debian.contains(r#"cmp "$fixture/expected.json" actual.json"#));
+    for path in ["docs/install.md", "docs/npm.md", "docs/release-notes.md"] {
+        assert!(
+            read(path).contains("Linux requires glibc 2.34 or newer"),
+            "{path}"
+        );
+    }
+}

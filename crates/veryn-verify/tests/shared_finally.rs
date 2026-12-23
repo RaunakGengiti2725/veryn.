@@ -24,6 +24,9 @@ use veryn_verify::cold;
 // G = a located gap whose causes are exactly {UnsupportedConstruct},
 // P = Unknown with the one cause ContextUnsupported. That is the price of an `except` with a type
 // on Python, see docs/limits.md. The same row with a bare `except` is a proof.
+// M = Unknown with the one cause MayMutation. That is the price of a right program with a call, a
+// finalizer or a loop between the check and the sink. `PROVING` has a form of each that proves.
+// A row with E, M or P is a right program and loads `doc`. The others get it from the caller.
 // Row fields: label, TS and TSX body, Python body, TS and TSX verdicts,
 // Python verdicts. A body of None means the shape is not written in that
 // language, and its verdict slice is empty.
@@ -33,6 +36,7 @@ enum V {
     S,
     G,
     P,
+    M,
 }
 
 type Row = (
@@ -48,15 +52,15 @@ const ROWS: &[Row] = &[
         "T1 guard_in_try",
         Some("try { requirePublisher(user, doc); } finally { cleanup(); } publish(doc);"),
         Some("try: require_publisher(user, doc)\nfinally: cleanup()\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "T2 guard_in_finalizer",
         Some("try { work(); } finally { requirePublisher(user, doc); } publish(doc);"),
         Some("try: work()\nfinally: require_publisher(user, doc)\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "T3 early_return",
@@ -66,8 +70,8 @@ const ROWS: &[Row] = &[
         Some(
             "try:\n if c: return\n require_publisher(user, doc)\nfinally: cleanup()\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "T4 missing_normal",
@@ -89,8 +93,8 @@ const ROWS: &[Row] = &[
         "T6 sink_in_finalizer_guarded_before",
         Some("requirePublisher(user, doc); try { work(); } finally { publish(doc); }"),
         Some("require_publisher(user, doc)\ntry: work()\nfinally: publish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "T7 break_continue_in_loop",
@@ -100,8 +104,8 @@ const ROWS: &[Row] = &[
         Some(
             "while c:\n try:\n  if d: break\n  if v: continue\n  require_publisher(user, doc)\n finally: cleanup()\n publish(doc)\npublish(doc)",
         ),
-        &[V::E, V::S],
-        &[V::E, V::S],
+        &[V::M, V::S],
+        &[V::M, V::S],
     ),
     (
         "T8 break_overrides_throw",
@@ -122,8 +126,8 @@ const ROWS: &[Row] = &[
         Some(
             "try:\n if c: return\n require_publisher(user, doc)\nfinally:\n if d: raise v\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "T10 conditional_override",
@@ -133,8 +137,8 @@ const ROWS: &[Row] = &[
         Some(
             "try:\n if c: return\n require_publisher(user, doc)\nfinally:\n if d: return\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "T11 nested_return_two_levels",
@@ -144,8 +148,8 @@ const ROWS: &[Row] = &[
         Some(
             "try:\n try:\n  if c: return\n  require_publisher(user, doc)\n finally: c1()\nfinally: c2()\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "T12 labeled_break_two_finalizers",
@@ -253,8 +257,8 @@ const ROWS: &[Row] = &[
         Some(
             "while c:\n try:\n  try: require_publisher(user, doc)\n  finally:\n   if d: break\n  publish(doc)\n finally: cleanup()",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "X8 for_of_break_after_guard",
@@ -267,8 +271,8 @@ const ROWS: &[Row] = &[
         "X9 guard_before_for_of_close",
         Some("requirePublisher(user, doc); for (const x of xs) { break; } publish(doc);"),
         Some("require_publisher(user, doc)\nfor x in xs: break\npublish(doc)"),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "X10 python_else_guard",
@@ -344,8 +348,8 @@ const ROWS: &[Row] = &[
         Some(
             "require_publisher(user, doc)\ntry:\n if c: raise v\nfinally: cleanup()\npublish(doc)",
         ),
-        &[V::E],
-        &[V::E],
+        &[V::M],
+        &[V::M],
     ),
     (
         "D5 break_override_live_unguarded",
@@ -367,6 +371,98 @@ const ROWS: &[Row] = &[
     ),
 ];
 
+type Proving = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [V],
+    &'static [V],
+);
+
+/// The rows of the price `M` with the check directly before the sink. `CHECK` stands for the check.
+/// Row fields: label, TS and TSX body, Python body, TS and TSX verdicts, Python verdicts.
+const PROVING: &[Proving] = &[
+    (
+        "T1",
+        "try { CHECK publish(doc); } finally { cleanup(); }",
+        "try:\n CHECK\n publish(doc)\nfinally: cleanup()",
+        &[V::E],
+        &[V::E],
+    ),
+    // In a finalizer only a `try` that cannot be left early keeps the proof.
+    (
+        "T2",
+        "try { } finally { CHECK publish(doc); }",
+        "try: pass\nfinally:\n CHECK\n publish(doc)",
+        &[V::E],
+        &[V::E],
+    ),
+    (
+        "T3",
+        "try { if (c) { return; } CHECK publish(doc); } finally { cleanup(); }",
+        "try:\n if c: return\n CHECK\n publish(doc)\nfinally: cleanup()",
+        &[V::E],
+        &[V::E],
+    ),
+    (
+        "T6",
+        "try { work(); } finally { cleanup(); } CHECK publish(doc);",
+        "try: work()\nfinally: cleanup()\nCHECK\npublish(doc)",
+        &[V::E],
+        &[V::E],
+    ),
+    // A second load in the function is a gap on Python, so its check stands after the loop.
+    (
+        "T7",
+        "while (c) { doc = loadDoc(key); try { if (d) { break; } if (v) { continue; } CHECK publish(doc); } finally { cleanup(); } } publish(doc);",
+        "while c:\n try:\n  if d: break\n  if v: continue\n finally: cleanup()\nCHECK\npublish(doc)",
+        &[V::E, V::S],
+        &[V::E],
+    ),
+    (
+        "T9",
+        "try { if (c) { return; } CHECK publish(doc); } finally { if (d) { throw v; } }",
+        "try:\n if c: return\n CHECK\n publish(doc)\nfinally:\n if d: raise v",
+        &[V::E],
+        &[V::E],
+    ),
+    (
+        "T10",
+        "try { if (c) { return; } CHECK publish(doc); } finally { if (d) { return; } }",
+        "try:\n if c: return\n CHECK\n publish(doc)\nfinally:\n if d: return",
+        &[V::E],
+        &[V::E],
+    ),
+    (
+        "T11",
+        "try { try { if (c) { return; } CHECK publish(doc); } finally { c1(); } } finally { c2(); }",
+        "try:\n try:\n  if c: return\n  CHECK\n  publish(doc)\n finally: c1()\nfinally: c2()",
+        &[V::E],
+        &[V::E],
+    ),
+    (
+        "X7",
+        "while (c) { try { try { work(); } finally { if (d) { break; } } CHECK publish(doc); return; } finally { cleanup(); } }",
+        "while c:\n try:\n  try: work()\n  finally:\n   if d: break\n  CHECK\n  publish(doc)\n  return\n finally: cleanup()",
+        &[V::E],
+        &[V::E],
+    ),
+    (
+        "X9",
+        "for (const x of xs) { break; } CHECK publish(doc);",
+        "for x in xs: break\nCHECK\npublish(doc)",
+        &[V::E],
+        &[V::E],
+    ),
+    (
+        "D4",
+        "try { if (c) { throw v; } } finally { cleanup(); } CHECK publish(doc);",
+        "try:\n if c: raise v\nfinally: cleanup()\nCHECK\npublish(doc)",
+        &[V::E],
+        &[V::E],
+    ),
+];
+
 const EUM: TaskState = TaskState::Resolved(ResolvedClass::EstablishedUnderModel);
 
 /// The label prefix, for example `T3` in `T3 early_return`.
@@ -376,17 +472,27 @@ fn prefix(label: &str) -> &str {
 
 /// The full source for `g`, or None when the row has no body in that language.
 fn source(g: Grammar, row: &Row) -> Option<String> {
+    let text = text(g, if g == Python { row.2? } else { row.1? });
+    let right = expected(g, row)
+        .iter()
+        .any(|v| matches!(v, V::E | V::M | V::P));
+    Some(if right {
+        fixtures::loaded(g, &text)
+    } else {
+        text
+    })
+}
+
+fn text(g: Grammar, body: &str) -> String {
     if g == Python {
-        let body = row.2?;
-        Some(format!(
+        format!(
             "from docflow.auth import require_publisher\nfrom docflow.store import publish\ndef run(user, doc, c, d, xs, v, cm):\n    {}\n",
             body.replace('\n', "\n    ")
-        ))
+        )
     } else {
-        let body = row.1?;
-        Some(format!(
-            "import {{ requirePublisher }} from \"./auth\";\nimport {{ publish }} from \"./store\";\nexport function run(user, doc, c, d, xs, v, cm) {{ {body} }}\n"
-        ))
+        format!(
+            "import {{ requirePublisher }} from \"./auth\";\nimport {{ publish }} from \"./store\";\nexport function run(user, doc, c, d, xs, v, cm) {{\n  {body}\n}}\n"
+        )
     }
 }
 
@@ -457,12 +563,16 @@ fn check(label: &str, g: Grammar, r: &Run, want: &[V]) {
                     assert!(body.fact_origins.is_empty(), "{at}: fact origins");
                 }
             }
-            V::P => {
+            V::P | V::M => {
                 let Outcome::Checked { task, .. } = o else {
                     panic!("{at}: expected Checked, got {o:?}");
                 };
-                let price = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
-                assert_eq!(task.state, price, "{at}");
+                let cause = if *v == V::M {
+                    UnknownCause::MayMutation
+                } else {
+                    UnknownCause::ContextUnsupported
+                };
+                assert_eq!(task.state, TaskState::Unknown(vec![cause]), "{at}");
             }
             V::G => {
                 let Outcome::Gap { site, causes } = o else {
@@ -479,6 +589,47 @@ fn check(label: &str, g: Grammar, r: &Run, want: &[V]) {
     }
 }
 
+/// The verdict that `o` stands for, or None for any other answer.
+fn verdict(o: &Outcome) -> Option<V> {
+    let Outcome::Checked { task, .. } = o else {
+        return Some(V::G);
+    };
+    match &task.state {
+        TaskState::Resolved(ResolvedClass::EstablishedUnderModel) => Some(V::E),
+        TaskState::Resolved(ResolvedClass::StaticCandidate) => Some(V::S),
+        TaskState::Unknown(causes) => match causes.as_slice() {
+            [UnknownCause::MayMutation] => Some(V::M),
+            [UnknownCause::ContextUnsupported] => Some(V::P),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Runs every case and prints it, names every wrong one at once, and then checks each exactly.
+fn check_all(test: &str, cases: &[(String, Grammar, String, Vec<V>)]) {
+    let mut runs = Vec::new();
+    let mut wrong = Vec::new();
+    for (label, g, src, want) in cases {
+        let r = exec(*g, src);
+        writeln!(
+            std::io::stdout().lock(),
+            "{g:?} {test} {label} {}",
+            summary(&r)
+        )
+        .unwrap();
+        let got = r.outcomes.iter().map(verdict).collect::<Vec<_>>();
+        if got != want.iter().copied().map(Some).collect::<Vec<_>>() {
+            wrong.push(format!("{label} {g:?}: {got:?}, expected {want:?}"));
+        }
+        runs.push(r);
+    }
+    assert!(wrong.is_empty(), "{test}:\n{}", wrong.join("\n"));
+    for ((label, g, _, want), r) in cases.iter().zip(&runs) {
+        check(label, *g, r, want);
+    }
+}
+
 /// Runs and checks every row whose label starts with `lead`, in all grammars.
 fn table(test: &str, lead: char, count: usize) {
     let rows = ROWS
@@ -486,22 +637,51 @@ fn table(test: &str, lead: char, count: usize) {
         .filter(|row| row.0.starts_with(lead))
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), count, "{test}: row count");
+    let mut cases = Vec::new();
     for row in rows {
         for g in ALL {
-            let Some(src) = source(g, row) else {
-                continue;
-            };
-            let r = exec(g, &src);
-            writeln!(
-                std::io::stdout().lock(),
-                "{g:?} {test} {} {}",
-                row.0,
-                summary(&r)
-            )
-            .unwrap();
-            check(row.0, g, &r, expected(g, row));
+            if let Some(src) = source(g, row) {
+                cases.push((row.0.to_string(), g, src, expected(g, row).to_vec()));
+            }
         }
     }
+    check_all(test, &cases);
+}
+
+/// Every row with the price `M` proves with the check directly before the sink, in the same
+/// control flow. Without the check the same text is a finding at every sink.
+#[test]
+fn finally_prices_prove_with_the_check_beside_the_sink() {
+    let priced = ROWS
+        .iter()
+        .filter(|row| row.3.contains(&V::M) || row.4.contains(&V::M))
+        .map(|row| prefix(row.0))
+        .collect::<Vec<_>>();
+    let mut labels = PROVING.iter().map(|row| row.0).collect::<Vec<_>>();
+    labels.sort_by_key(|label| priced.iter().position(|p| p == label));
+    assert_eq!(labels, priced, "every price has one proving form");
+    let mut cases = Vec::new();
+    for &(label, ts, py, want_ts, want_py) in PROVING {
+        for g in ALL {
+            let (body, want, call, none) = if g == Python {
+                (py, want_py, "require_publisher(user, doc)", "pass")
+            } else {
+                (ts, want_ts, "requirePublisher(user, doc);", "")
+            };
+            assert_eq!(body.matches("CHECK").count(), 1, "{label}");
+            for (kind, check) in [("checked", call), ("unchecked", none)] {
+                let src = fixtures::loaded(g, &text(g, &body.replace("CHECK", check)));
+                let want = if check == call {
+                    want.to_vec()
+                } else {
+                    vec![V::S; want.len()]
+                };
+                cases.push((format!("{label} {kind}"), g, src, want));
+            }
+        }
+    }
+    assert_eq!(cases.len(), 11 * 3 * 2);
+    check_all("finally_prices_prove", &cases);
 }
 
 #[test]

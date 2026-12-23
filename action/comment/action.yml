@@ -2,7 +2,7 @@ name: Comment with veryn
 description: Compare two checkouts and update one pull request comment.
 inputs:
   version:
-    description: Release tag, such as v0.1.0.
+    description: Release tag, such as v1.0.0-preview.1.
     required: true
   pr:
     description: Pull request number.
@@ -34,7 +34,7 @@ runs:
         export LC_ALL=C
         case "$VERSION" in
           ''|latest|[!0-9A-Za-z]*|*[!0-9A-Za-z._-]*)
-            echo "veryn action: version must be a release tag such as v0.1.0" >&2
+            echo "veryn action: version must be a release tag such as v1.0.0-preview.1" >&2
             exit 2 ;;
         esac
     - name: pr

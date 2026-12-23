@@ -1,6 +1,7 @@
 mod brief;
 mod budget;
 mod config;
+pub(crate) use config::setup;
 mod patch;
 mod pending;
 

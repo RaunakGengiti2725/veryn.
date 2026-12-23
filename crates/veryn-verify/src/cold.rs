@@ -215,7 +215,6 @@ fn run_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::test_fixtures::{CP01_EXPLICIT_SINK, CP01_WITHOUT_SINK};
     use veryn_core::{
         canon::to_compact_string,
         evidence::CheckerId,
@@ -265,7 +264,7 @@ mod tests {
             Default::default(),
             PolicySource::new(
                 RepoPath::new("policy.toml").unwrap(),
-                format!("{CP01_WITHOUT_SINK}{CP01_EXPLICIT_SINK}"),
+                include_str!("../../../fixtures/ts/cp01_workspace_family/policy.toml"),
             ),
         );
         analyze(&snapshot).unwrap()

@@ -23,6 +23,7 @@ const SYMBOL: &str = "registerRoutes::<anon>";
 const AUTH: &str =
     "export async function requireOwner(user: unknown, doc: unknown): Promise<void> {}\n";
 const DB: &str = r#"export async function one(pool: unknown, sql: string, params: unknown[]): Promise<unknown> { return null; }
+export async function load(id: string): Promise<any> { return null; }
 export function makeLimits(): any { return null; }
 export function makeCheck(): any { return null; }
 export const db = { async execute(sql: string, params: unknown[]): Promise<unknown> { return null; } };
@@ -40,6 +41,9 @@ establishes = { pred = "Owner", args = ["arg:0", "arg:1"] }
 [[implies]]
 from = "Owner(p, r)"
 to = "Allowed(p, 'read', r)"
+[[loader]]
+callee = { import = "./db.js", name = "load" }
+returns_row = { table = "docs", key_arg = 0 }
 [[sink]]
 callee = { import = "./db.js", name = "one" }
 sql_arg = 1
@@ -156,7 +160,7 @@ fn never_established(rows: &[(u32, TaskState)]) {
     assert!(rows.iter().all(|(_, s)| *s != EUM), "{rows:?}");
 }
 
-const HEAD: &str = "// Inert synthetic input for static analysis only.\nimport { one, db, makeLimits, makeCheck } from \"./db.js\";\nimport { requireOwner } from \"./auth.js\";\n";
+const HEAD: &str = "// Inert synthetic input for static analysis only.\nimport { one, db, load, makeLimits, makeCheck } from \"./db.js\";\nimport { requireOwner } from \"./auth.js\";\n";
 const SQL: &str = "\"SELECT id FROM docs WHERE id = $1\"";
 
 fn routes(module: &str, handlers: &[&str]) -> String {
@@ -201,24 +205,25 @@ fn capture_module_call_const_lowers() {
     let src = routes(
         "const Limits = makeLimits();\nconst Shape = makeLimits();\ntype Shape = { ok: boolean };\n",
         &[
-            "const doc = request.doc; await requireOwner(request, doc); Limits.check(request.body); await one(request.pool, SQL, [doc]);",
-            "const doc = request.doc; await requireOwner(request, doc); request.limits.check(request.body); await one(request.pool, SQL, [doc]);",
-            "const doc = request.doc; await requireOwner(request, doc); Shape.check(request.body); await one(request.pool, SQL, [doc]);",
-            "const doc = request.doc; Limits.check(request.body); await one(request.pool, SQL, [doc]);",
-            "const doc = request.doc; request.limits.check(request.body); await one(request.pool, SQL, [doc]);",
-            "const limits = makeLimits(); const doc = request.doc; await requireOwner(request, doc); limits.check(\"b\"); await one(request.pool, SQL, [doc]);",
-            "const limits = makeLimits(); const doc = request.doc; limits.check(\"b\"); await one(request.pool, SQL, [doc]);",
-            "const limits = makeLimits(); const doc = request.doc; await requireOwner(request, doc); await one(request.pool, SQL, [doc]); limits.check(\"b\");",
+            "const doc = await load(\"1\"); await requireOwner(request, doc); Limits.check(request.body); await one(request.pool, SQL, [doc.id]);",
+            "const doc = await load(\"1\"); await requireOwner(request, doc); request.limits.check(request.body); await one(request.pool, SQL, [doc.id]);",
+            "const doc = await load(\"1\"); await requireOwner(request, doc); Shape.check(request.body); await one(request.pool, SQL, [doc.id]);",
+            "const doc = await load(\"1\"); Limits.check(request.body); await one(request.pool, SQL, [doc.id]);",
+            "const doc = await load(\"1\"); request.limits.check(request.body); await one(request.pool, SQL, [doc.id]);",
+            "const doc = await load(\"1\"); await requireOwner(request, doc); const limits = makeLimits(); limits.check(\"b\"); await one(request.pool, SQL, [doc.id]);",
+            "const limits = makeLimits(); const doc = await load(\"1\"); limits.check(\"b\"); await one(request.pool, SQL, [doc.id]);",
+            "const doc = await load(\"1\"); await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]); const limits = makeLimits(); limits.check(\"b\");",
+            "const limits = makeLimits(); const doc = await load(\"1\"); await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]); limits.check(\"b\");",
         ],
     );
-    let report = analyze(&src, 8);
-    // The body of the request may reach `request.doc`, so a check that is given
-    // it may change the row. What `makeLimits` returned may be an object of the caller, so its
-    // method may change the row too, unless it runs after the write.
+    let report = analyze(&src, 9);
+    // A method that is given the body of the request may change the request, which is the user
+    // here. A call to unknown code between the check and the write costs the result, and so does
+    // `makeLimits` before an awaited check. After the write such calls cost nothing.
     let given = TaskState::Unknown(vec![UnknownCause::OpaqueCall]);
     let mut want: Vec<_> = (0..5).map(|row| (row, given.clone())).collect();
-    let changed = TaskState::Unknown(vec![UnknownCause::ContextUnsupported]);
-    want.extend([(5, changed), (6, CANDIDATE), (7, EUM)]);
+    let changed = unknown(UnknownCause::MayMutation);
+    want.extend([(5, changed.clone()), (6, CANDIDATE), (7, EUM), (8, changed)]);
     assert_eq!(rows(&report), want);
 }
 
@@ -229,7 +234,7 @@ fn capture_reads_never_equal() {
         &[
             "await requireOwner(request, context.doc); await one(request.pool, SQL, [context.doc]);",
             "await requireOwner(request, Doc); await one(request.pool, SQL, [Doc]);",
-            "const doc = request.doc; await requireOwner(request, doc); await one(request.pool, SQL, [doc]);",
+            "const doc = await load(\"1\"); await requireOwner(request, doc); await one(request.pool, SQL, [doc.id]);",
         ],
     );
     let report = analyze(&src, 3);

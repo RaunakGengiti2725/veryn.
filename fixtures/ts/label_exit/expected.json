@@ -2,19 +2,19 @@
   "schema": "veryn.analysis/0",
   "analyzer": {
     "name": "veryn-cold",
-    "version": "0.0.0",
+    "version": "1.0.0-preview.1",
     "ir_version": 2,
     "deps": {
       "oxc": "0.162.0"
     }
   },
   "inputs": {
-    "snapshot": "b3:1559ab11d6145888ebd08f2948ee8b25c73eb263196463cdbf1b997df8d85a00",
+    "snapshot": "b3:ddbbdb65646cd10d19646a2714300d76806b106af60906889c023d53def8ed16",
     "parser_ir_version": 2,
     "resolver_config_hash": "none",
     "package_resolution_hash": "none",
     "framework_pack_versions": [],
-    "policy_version": "b3:19672b79fcd5722410040f250169358ee4ef91890ca0579879f7276969886f8b",
+    "policy_version": "b3:ec772fb5ff1d51ffd28291438270de8f8313846beb0202cc99611bb0bf6a5ec5",
     "rule_versions": [
       "perm-dataflow/0"
     ],
@@ -56,18 +56,18 @@
         "kind": "sink",
         "callee_hint": "saveWorkspace",
         "ordinal": 0,
-        "at": "src/workspace.ts:12:9"
+        "at": "src/workspace.ts:13:9"
       },
       "state": {
         "Resolved": "EstablishedUnderModel"
       },
       "evidence": [
         {
-          "id": "b3:444cb613a2fa0f6bde79c343205e51ceeb3e4346581419e94fc8596d7308f204",
+          "id": "b3:bd24749fd7c5aa61a9a9e105e8b58c0fd1d479768ea10c990075628c927d8a10",
           "obligation": "b3:b33ebcd5cbf679dbf540f716dc9dfa7015213712bd2a9921bb2f231d652ef4cd",
           "class": "EstablishedUnderModel",
           "checker": "perm-dataflow/0",
-          "inputs_digest": "b3:d47ec5feb78d2345ba9b9c60d0cab4864f47f4ddea4dec130bdf1987a902923e",
+          "inputs_digest": "b3:583861a8fb9723b3fe054cc7a928e5baa68fca8ccadbe660bbad715cc8886983",
           "assumptions": [
             "A1-guard-semantics-per-policy",
             "A2-property-reads-pure",
@@ -83,7 +83,7 @@
           "coverage": "Complete",
           "fact_origins": [
             {
-              "at": "src/workspace.ts:7:13",
+              "at": "src/workspace.ts:8:13",
               "site": {
                 "function": {
                   "repo_path": "src/workspace.ts",
@@ -97,7 +97,7 @@
               "fact": "WorkspaceAdmin(user#0,ws#0)"
             },
             {
-              "at": "src/workspace.ts:10:11",
+              "at": "src/workspace.ts:11:11",
               "site": {
                 "function": {
                   "repo_path": "src/workspace.ts",
@@ -124,6 +124,14 @@
       "key": {
         "repo_path": "src/auth.ts",
         "qualified_symbol": "requireWorkspaceAdmin",
+        "disambiguator": 0
+      },
+      "coverage": "Complete"
+    },
+    {
+      "key": {
+        "repo_path": "src/db.ts",
+        "qualified_symbol": "loadWorkspace",
         "disambiguator": 0
       },
       "coverage": "Complete"
