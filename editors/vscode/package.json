@@ -1,0 +1,88 @@
+{
+  "name": "veryn-vscode",
+  "displayName": "veryn",
+  "description": "Shows findings from a veryn analysis report as editor diagnostics.",
+  "version": "0.0.0",
+  "private": true,
+  "publisher": "PLACEHOLDER-NOT-PUBLISHED",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "vscode": "^1.90.0",
+    "node": ">=20"
+  },
+  "categories": [
+    "Linters"
+  ],
+  "main": "./out/src/extension.js",
+  "activationEvents": [
+    "workspaceContains:policy.toml",
+    "workspaceContains:veryn-report.json",
+    "onCommand:veryn.refresh",
+    "onCommand:veryn.run"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In an untrusted workspace the extension only reads a report file. It never runs the veryn binary.",
+      "restrictedConfigurations": [
+        "veryn.binaryPath",
+        "veryn.runOnSave",
+        "veryn.runTimeoutSeconds"
+      ]
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "veryn.refresh",
+        "title": "veryn: Reload report"
+      },
+      {
+        "command": "veryn.run",
+        "title": "veryn: Run analysis now"
+      }
+    ],
+    "configuration": {
+      "title": "veryn",
+      "properties": {
+        "veryn.reportPath": {
+          "type": "string",
+          "default": "veryn-report.json",
+          "scope": "window",
+          "description": "Report file to show, relative to the first workspace folder. It must stay inside that folder. A project that uses another path needs the default file or a policy.toml at the folder root for the extension to start by itself."
+        },
+        "veryn.binaryPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path of the veryn binary. Empty disables running it. Only read from user settings, never from a workspace."
+        },
+        "veryn.runOnSave": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "Run the veryn binary on the workspace after each save. Needs veryn.binaryPath and a trusted workspace."
+        },
+        "veryn.runTimeoutSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 1,
+          "maximum": 3600,
+          "scope": "window",
+          "description": "Time limit for one run of the veryn binary."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "check": "tsc -p . --noEmit",
+    "test": "tsc -p . && node --test out/test/"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.90.0",
+    "typescript": "5.9.3"
+  }
+}
