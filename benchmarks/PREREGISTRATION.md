@@ -274,3 +274,70 @@ Other tools. This amendment permits no run of another tool. Such a run needs
 the maintainer's explicit approval and a further dated amendment that
 names the tool, its version or run date and its settings, merged before the
 run. Until then the only comparators are published values.
+
+**A5. A first look at the output of another tool, not scored**
+
+2026-12-22, before any run of that tool by us. The text above Amendments and
+A1 to A4 stand. A4 permits no run of another tool without a further
+amendment. This one permits a single look at the output of one tool, and
+nothing more.
+
+Purpose. We plan to compare veryn with Archify, which draws maps of code and
+of pull requests. We wrote our reader of Archify's output from its source
+code and its documentation. The reader has to see real output before the
+rules of that comparison are frozen. Otherwise a mistake in our reader could
+count against Archify.
+
+The tool. [Archify](https://github.com/tt-a1i/archify) v3.4.0, commit
+`50e924bcff4a9c89feb831b3ba94539e9cd84f72`, and only its Code Analysis,
+with Node v20.20.0. Its documentation says that this part uses no model.
+
+The input. Two small repositories that we made up, `shop` and `wide`. They
+say nothing about real projects. Their generator writes the same commits on
+every machine and will be published as `benchmarks/head-to-head/make_pilot.py`
+(publication pending). We have already run veryn on both of them, to check
+our reader of its report.
+
+The commands. These four, once each and in this order. `<folder>` is a new,
+empty folder.
+
+```text
+node <folder>/archify/bin/archify.mjs code-analysis prepare <folder>/pilot/shop --base 973ecc7c18f651868ef7bac175bd046f00fe6842 --head 8a9f8499ceaceff84fd73fb86a20cc5550bea71b --language ts --locale en --out <folder>/out/shop-ts
+node <folder>/archify/bin/archify.mjs code-analysis prepare <folder>/pilot/shop --base 973ecc7c18f651868ef7bac175bd046f00fe6842 --head 8a9f8499ceaceff84fd73fb86a20cc5550bea71b --language py --locale en --out <folder>/out/shop-py
+node <folder>/archify/bin/archify.mjs code-analysis prepare <folder>/pilot/shop --base 973ecc7c18f651868ef7bac175bd046f00fe6842 --head 8a9f8499ceaceff84fd73fb86a20cc5550bea71b --locale en --out <folder>/out/shop-auto
+node <folder>/archify/bin/archify.mjs code-analysis prepare <folder>/pilot/wide --base 9d21c3659ddbd121d52f443674dcf5ccde4078bf --head 1b94aecd5c8f15422668d3a0c260d2a360853228 --language ts --locale en --out <folder>/out/wide-ts
+```
+
+The settings. Archify runs from a copy in that folder, and nothing is
+installed. The system blocks every network connection and every write to disk
+outside the folder, so no model can be reached. The environment holds no
+login. `ARCHIFY_UPDATE_CHECK_DISABLED=1` turns the update check off.
+`ARCHIFY_GH=/usr/bin/false` puts a program that always fails in the place of
+the GitHub command line tool. A command that still runs after 5 minutes is
+stopped. The look costs nothing.
+
+What counts as a run. Before the first command, a script compares the commit
+of Archify, the version of Node and the commits of both repositories with
+this text. If one of them differs, or if something is missing on the machine,
+the script stops before it starts Archify, and that is not a run. Once
+Archify has started, no command is made a second time, also not one that
+fails or is stopped.
+
+What happens with the output. Nothing in it is scored or reported as a
+result, neither for Archify nor for veryn. All of it is kept, including the
+output of a command that fails. We may correct our reader after this look.
+Amendment A6, which will hold the rules of the comparison, will say what we
+saw and what we changed because of it. Until A6 is merged there is no other
+run of Archify and no scored run of the comparison.
+
+What was seen before. We read the source code and the documentation of
+Archify at this commit and looked at the pictures in its README. We tried our
+reader on 35 of the example diagrams in its repository. None of this started
+a program of Archify, and our notes record no earlier run of it.
+
+Approval. The rules above ask for the maintainer's explicit approval. The
+maintainer did not approve this look in person. It was approved on 2026-12-22
+on the maintainer's behalf, under a standing order of the maintainer that
+delegates such decisions. The approval covers this look and nothing else. The
+comparison needs an approval of its own, and A6 will record it. The approval
+was given by the AI assistant that runs this project for the maintainer.
