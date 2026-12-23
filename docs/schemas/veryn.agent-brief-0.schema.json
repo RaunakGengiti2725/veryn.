@@ -17,6 +17,7 @@
         "The analyses are not comparable.",
         "The comparison is incomplete.",
         "The change needs attention.",
+        "some writes had no established check on either side, this comparison cannot say if one of them lost a check",
         "no lost protections and no new unknowns between these two cold analyses"
       ]
     },

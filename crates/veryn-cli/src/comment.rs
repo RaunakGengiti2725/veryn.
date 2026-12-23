@@ -150,6 +150,13 @@ impl EntryDoc {
         }
     }
 
+    fn unjudged(&self) -> bool {
+        crate::diff::unjudged(
+            self.base.as_ref().map(|s| s.state.as_str()),
+            self.head.as_ref().map(|s| s.state.as_str()),
+        )
+    }
+
     fn site(&self) -> &str {
         self.head
             .as_ref()
@@ -182,6 +189,10 @@ impl DiffDoc {
 
     fn count(&self, class: Class) -> usize {
         self.entries.iter().filter(|e| e.class == class).count()
+    }
+
+    fn unjudged(&self) -> u64 {
+        self.entries.iter().filter(|e| e.unjudged()).count() as u64
     }
 }
 
@@ -740,7 +751,10 @@ fn render(doc: &DiffDoc, map_url: Option<&str>) -> String {
     header.push_str(MARKER);
     header.push('\n');
 
-    if doc.clean() {
+    let unjudged = doc.unjudged();
+    if doc.clean() && unjudged > 0 {
+        header.push_str("## veryn. diff: not everything could be judged\n");
+    } else if doc.clean() {
         header.push_str("## veryn. diff: clean\n\n");
         header.push_str(CLEAN_SENTENCE);
         header.push('\n');
@@ -753,6 +767,11 @@ fn render(doc: &DiffDoc, map_url: Option<&str>) -> String {
     } else {
         header.push_str("## veryn. diff: needs attention\n\n");
         header.push_str("Change needs attention.\n");
+    }
+    if unjudged > 0 {
+        header.push('\n');
+        header.push_str(&crate::diff::unjudged_text(unjudged));
+        header.push('\n');
     }
 
     if doc.policy_changed {

@@ -43,6 +43,11 @@ class. The first matching rule wins:
 A lost obligation whose head is `Unknown` stays `lost` and keeps its head
 causes.
 
+The classes compare states, not the checks behind them. If a write is on both
+sides and was `EstablishedUnderModel` on neither, the change can have removed
+one more check of it, also if the entry needs no attention. The
+[summary](#summary) says how many of these writes there are.
+
 ## Completeness
 
 A side is incomplete when any of these hold. JSON lists the reasons under
@@ -77,6 +82,9 @@ language. Saved comparisons contain only the aggregate counts.
 
 ## Exit status
 
+Exit 0 does not say that every write is protected or was judged. A write
+that is `StaticCandidate` on both sides does not change the exit status.
+
 | Code | Meaning |
 |---|---|
 | 0 | both sides comparable and complete, analyzed under the same policy, and nothing needs attention |
@@ -105,6 +113,11 @@ Unknown head causes follow in brackets. For a `StaticCandidate` head, the text
 after `missing:` is the report's own explanation of what was not established.
 Only exit 0 ends with
 `no lost protections and no new unknowns between these two cold analyses`.
+If a write had no established check on either side, the summary does not say
+that. Its last line is then, for example, `2 writes had no established check
+on either side, this comparison cannot say if one of them lost a check`.
+If something needs attention, a side is incomplete or the policy changed, that
+result stays and the sentence follows it.
 
 ## JSON
 
@@ -134,6 +147,11 @@ root is the obligation's `slice_root` from the analysis report (`repo_path`,
 belongs to and is never used for matching. For a shared sink that the analysis
 could not match, `requirement` and `slice` are null. The bytes are the same
 for every `--threads` value and every run.
+
+The JSON has no field for the writes without an established check on either
+side. They are the entries that have a state on both sides and
+`EstablishedUnderModel` on neither. The clean condition above does not count
+them.
 
 `policy_changed` is true when the policy presence, file digest or policy
 version differs between the sides.

@@ -173,6 +173,21 @@ fn diff_and_brief_outputs() {
             _ => (),
         }
     }
+    // The pairs above never reach the verdicts of a comparison with exit 0.
+    for (project, verdict) in [
+        (
+            "fixtures/ts/label_exit",
+            "no lost protections and no new unknowns between these two cold analyses",
+        ),
+        (
+            "fixtures/ts/label_exit_twin",
+            "some writes had no established check on either side, this comparison cannot say if one of them lost a check",
+        ),
+    ] {
+        let report = review(&dir, &output(&["diff", project, project]), false);
+        assert_eq!(report["verdict"], verdict);
+        brief.check(&report);
+    }
     // The tagged Python case in the mixed fixture has an observed sink without a task.
     let python = dir.join("python");
     fs::create_dir(&python).unwrap();

@@ -104,6 +104,9 @@ The command exits with status `3`: something needs attention. Status `0`
 requires both sides to be comparable and complete, the same policy on both
 sides, and no attention items. In that case only, the summary ends with
 `no lost protections and no new unknowns between these two cold analyses`.
+If a write had no established check on either side, the last line says instead
+that the comparison cannot tell whether that write lost a check
+([details](diff.md#summary)).
 Status `1` is an I/O or analysis error and `64` a usage error; neither writes
 anything to stdout.
 

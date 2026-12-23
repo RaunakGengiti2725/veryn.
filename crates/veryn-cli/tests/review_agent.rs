@@ -135,6 +135,92 @@ fn brief_never_clean_when_attention() {
 }
 
 #[test]
+fn brief_names_the_writes_it_cannot_judge() {
+    const ONE: &str = "1 write had no established check on either side, this comparison cannot say if it lost a check";
+    const TWO: &str = "2 writes had no established check on either side, this comparison cannot say if one of them lost a check";
+    const SOME: &str = "some writes had no established check on either side, this comparison cannot say if one of them lost a check";
+    let verdict = |md: &str| -> String {
+        let (_, rest) = md.split_once("## Verdict\n\n").unwrap();
+        rest.split_once("\n\ncomparable=").unwrap().0.to_owned()
+    };
+    let finding = || entry("unchanged", "StaticCandidate");
+    let unknown = || {
+        let mut item = entry("unchanged", "Unknown");
+        item["base"] = state("Unknown");
+        item
+    };
+    let later = || {
+        let mut item = entry("unchanged", "LaterState");
+        item["base"] = state("LaterState");
+        item
+    };
+    for (entries, text, value) in [
+        (vec![finding()], ONE, SOME),
+        (vec![finding(), unknown()], TWO, SOME),
+        (vec![later()], ONE, SOME),
+        // A write with an established check on one side has its own entry.
+        (vec![entry("gained", EUM)], SUCCESS, SUCCESS),
+    ] {
+        let (md, j) = formats(&document(entries, 0));
+        assert_eq!(verdict(&md), text);
+        assert_eq!(j["verdict"], value);
+        assert_eq!(md.contains(SUCCESS), value == SUCCESS);
+        // JSON has a closed list of verdicts, so the number stands in Markdown only.
+        assert!(!md.contains(SOME));
+    }
+
+    // Another verdict stays first. JSON has no field for the sentence.
+    for (key, first) in [
+        ("complete", "The comparison is incomplete."),
+        ("comparable", "The analyses are not comparable."),
+        ("policy_changed", POLICY),
+        ("lost", "The change needs attention."),
+    ] {
+        let mut doc = document(vec![finding(), unknown()], 0);
+        match key {
+            "lost" => {
+                doc = document(
+                    vec![finding(), entry("lost", "StaticCandidate"), unknown()],
+                    1,
+                )
+            }
+            "policy_changed" => {
+                doc[key] = json!(true);
+                doc["policy_attention"] = json!(true);
+            }
+            _ => doc[key] = json!(false),
+        }
+        for args in [&[][..], &["--max-entries", "0"]] {
+            let md = run(&doc, args);
+            assert_eq!(verdict(&md), format!("{first}\n\n{TWO}"), "{key}");
+            assert!(!md.contains(SUCCESS), "{key}");
+        }
+        let (md, j) = formats(&doc);
+        assert_eq!(j["verdict"], first);
+        assert!(!j.to_string().contains("no established check"), "{key}");
+        if key == "lost" {
+            assert_eq!(j["data"]["needs_attention"]["entries"][0]["class"], "lost");
+            assert!(md.contains("## Needs attention (1)\n\n- `a` `lost` "));
+        }
+    }
+
+    // A lost check alone has no such write.
+    let (md, _) = formats(&document(vec![entry("lost", "StaticCandidate")], 1));
+    assert_eq!(verdict(&md), "The change needs attention.");
+
+    // The sentence is part of the Markdown budget.
+    let mut entries = vec![entry("lost", "Unknown"); 1400];
+    entries.extend([finding(), finding()]);
+    let md = run(&document(entries, 1400), &["--max-entries", "2000"]);
+    assert!(md.len() <= 32_000, "{} bytes", md.len());
+    assert_eq!(
+        verdict(&md),
+        format!("The change needs attention.\n\n{TWO}")
+    );
+    assert!(md.contains(" omitted\n"));
+}
+
+#[test]
 fn brief_lost_unknown_keeps_causes() {
     let mut item = entry("lost", "Unknown");
     item["base"]["at"] = json!("src/x.ts:1:3");
