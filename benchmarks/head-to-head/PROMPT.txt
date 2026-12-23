@@ -1,0 +1,7 @@
+The folder repo is a Git repository. Its branch pr is a change that somebody wants to merge into its branch main. Both branches are local, there is no remote.
+
+Explain this change to a reviewer who does not know the code: what changed, which other files depend on what changed, and what the reviewer should look at first.
+
+{skill}
+
+Save everything you make in the folder out. Do not change anything in the folder repo. Do not post, upload or attach anything anywhere. When you are done, answer with the path of the result and at most five sentences.

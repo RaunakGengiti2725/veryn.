@@ -1,0 +1,66 @@
+{
+ "schema": "h2h.repositories/0",
+ "rows": [
+  {
+   "id": "p1-documenso",
+   "repo": "documenso/documenso",
+   "pin": "9ffe6f6dddc080e511b3dfac22e9de7f7d1f28b5",
+   "languages": [
+    "ts"
+   ]
+  },
+  {
+   "id": "p2-umami",
+   "repo": "umami-software/umami",
+   "pin": "71b7be542490e6b7b342e4cf6873af592fbc1833",
+   "languages": [
+    "ts"
+   ]
+  },
+  {
+   "id": "p3-fastapi-template",
+   "repo": "fastapi/full-stack-fastapi-template",
+   "pin": "7578e890e346fad139e34ce8900fd6b72ef7ccb1",
+   "languages": [
+    "py",
+    "ts"
+   ]
+  },
+  {
+   "id": "p4-gogs",
+   "repo": "gogs/gogs",
+   "pin": "43bf2190ee540967c0564fddfd9ae8168a37d0c1",
+   "languages": [
+    "go"
+   ]
+  },
+  {
+   "id": "p5-bevy",
+   "repo": "bevyengine/bevy",
+   "pin": "10bb7712cb5ccf16070f49fc0795b0def5e97d86",
+   "languages": [
+    "rust"
+   ]
+  },
+  {
+   "id": "p6-petclinic",
+   "repo": "spring-projects/spring-petclinic",
+   "pin": "3be767b4d6ebde5e331302c546d31a3e6884737c",
+   "languages": [
+    "java"
+   ]
+  }
+ ],
+ "reserve": {
+  "id": "p7-otel-demo",
+  "repo": "open-telemetry/opentelemetry-demo",
+  "pin": "2c67e26e223f9c7950d349076280783b97988a90",
+  "languages": [
+   "ts",
+   "py",
+   "go",
+   "java",
+   "rust"
+  ]
+ }
+}

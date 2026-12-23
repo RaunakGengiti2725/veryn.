@@ -1,0 +1,102 @@
+row	commit	pull request	reason
+p1-documenso	e6380a85dcbab9d9a77406db2182d33d412a15b4	3362	41 changed files
+p1-documenso	3dc2e1394df275cbb215ccd00916eff910c9ec3a	3695	TAKEN
+p2-umami	4ec811d74d063710dc8f1785b629e8f02fe2c92b	4837	224 changed files
+p2-umami	dbb8d606fbd4e99220fb83bcb4abad3e0f97f42a	4782	written by a bot
+p2-umami	aad2c4cedd5c0b3bc4d361843830a0bb47cf79c4	4785	2 changed files
+p2-umami	b18d5144dfe7342edeeca6f61d13ba3baabed9ad	4766	2 changed files
+p2-umami	d3c62a805beda8643cb468924dda38617fb4c286	4760	TAKEN
+p3-fastapi-template	798cf833f0ff043969c054a0de2ddb85bcb7cf34	2558	2 changed files
+p3-fastapi-template	19245037d83a87900fa78a23940a315cc98c8cc4		no pull request number
+p3-fastapi-template	976bdc7c344a5687e6d2fc38d0ef0565ad105d7c	2554	0 changed source files that are no tests
+p3-fastapi-template	a79cf1cd4c4b3884b24a9361844726736ae423fb		no pull request number
+p3-fastapi-template	65647b7097923da4ee3a4a9ffde1e1f05493a7f1	2545	0 changed source files that are no tests
+p3-fastapi-template	856b271bf0a694ad4f927353a6bde1f379ef072b		no pull request number
+p3-fastapi-template	1665e0a549b21016fa9ab34b9ff58764e30f3dc8	2544	1 changed files
+p3-fastapi-template	c2a128a5298df9f0a86732a056139196b57d8942		no pull request number
+p3-fastapi-template	bd89679cba983a17807124381268d9c55b222272	2541	written by a bot
+p3-fastapi-template	dd732e8771bd1304483dac9e5c9303ec59c5c05f		no pull request number
+p3-fastapi-template	a99089d683114c54fc0aaebcaba0738d1b3f295c	2536	written by a bot
+p3-fastapi-template	c42701ebc369c1f077b891d179c8feb3834be576		no pull request number
+p3-fastapi-template	612c43131d2ffcfce43fbf183c6709dd95c003cc	2540	written by a bot
+p3-fastapi-template	f8c6c147b12bb1c4d3253cc1b06f8b5ef81b10dd		no pull request number
+p3-fastapi-template	b849d42b8b0c0b49a2ca43a0524d5e795e33128f	2530	0 changed source files that are no tests
+p3-fastapi-template	77e550a73bb49dd2967622c5ed11bf7a49603c93		no pull request number
+p3-fastapi-template	2e01f9ca941daba3f831a497485be0597f9afd18	2529	written by a bot
+p3-fastapi-template	aabb90126964a164e02aff39e7c385bb0598236d		no pull request number
+p3-fastapi-template	42e7ed7df3ea23e8203997a4856c4916437221e6	2525	written by a bot
+p3-fastapi-template	9c81b46ff7e250fffdbfa1b258746c849f9bcbb4		no pull request number
+p3-fastapi-template	58570c6353056e1352643a1c0bedbcf6f01d4799	2521	written by a bot
+p3-fastapi-template	0a6ec28757e565ae02552e1fb71a239f1f47114e		no pull request number
+p3-fastapi-template	df6f7a501c128a3f58faf9819d89372b89a27447	2520	written by a bot
+p3-fastapi-template	85579cd465fa5964d0785d87163e61ee6fce6420		no pull request number
+p3-fastapi-template	2fae9be8f58a0e637cc91447647100b14a01f81e	2523	written by a bot
+p3-fastapi-template	c1c1b204b02e954f144c44583993d3bd5114c1d7		no pull request number
+p3-fastapi-template	27a82c4c1cd0dc8b3ccc9a68865142ad6b3d22dc	2524	written by a bot
+p3-fastapi-template	f4bcfaba7c85be3c6332cc74a20819f586dcdbc6		no pull request number
+p3-fastapi-template	0a351e3629651c11d4a972c7ac5da53796475920	2518	written by a bot
+p3-fastapi-template	b1125d8839482cb7bbae603ddc6d0081bf87532e		no pull request number
+p3-fastapi-template	99e9ec1ec1f758dc7991ff012c9be7b5fca0f276	2517	0 changed source files that are no tests
+p3-fastapi-template	7257e606cb94eada1dca40173e2b7f99dd549bc6		no pull request number
+p3-fastapi-template	0007f609ec8467c913283f44660f5e50257a6d7a	2509	TAKEN
+p4-gogs	c2380640f6f0829354bb85a7cca4402e1adfa0d4	8579	TAKEN
+p5-bevy	06a4b17bfa32b11ea1b5fc625d4ee7398a09f1c0	26580	TAKEN
+p6-petclinic	03af5eaf646207b42d9b51fe55c4ae8c92e7935d		no pull request number
+p6-petclinic	1a87d2987d2cb7bd4247859db286b068cad1c40c		no pull request number
+p6-petclinic	89f56936c2e0449de24d7656a6072c04277314de		no pull request number
+p6-petclinic	71ee189d6097f5253fd2e2ac7869bbfd08b2d4ba		no pull request number
+p6-petclinic	8b9d463aa6874008a2d76b5ae90452e217996537		no pull request number
+p6-petclinic	6b2ad3e46f086bcafdb102314a605e837f582e1e		no pull request number
+p6-petclinic	3aae6ccdd35535054dc972439a461243d41655e2		no pull request number
+p6-petclinic	1fc12f5745dc675736cfae640370fc37fca02f8d		no pull request number
+p6-petclinic	500158f732419217507c7656904b8e6aa1bcc0d6		no pull request number
+p6-petclinic	0d064b04958da7715a9138459bafbde3bd10949d		no pull request number
+p6-petclinic	b33136f5e6151b4da44c5cba452955b79449dcb8		no pull request number
+p6-petclinic	f3c74834e31079f69855e9c9eddb34fceb40a8d9		no pull request number
+p6-petclinic	3c7ab98ae7ebb433fad746ea891fd97f5103671b		no pull request number
+p6-petclinic	818c4136ea971c21674525f9053de0d9c7ad8cfe		no pull request number
+p6-petclinic	676db04515ee5f289641cea6cb379dc02b40f67f		no pull request number
+p6-petclinic	88e37c15cf6fc8490b01bc3e8e2c800cec1ac272		no pull request number
+p6-petclinic	bb37aad8c332264723817d855e8b3b96b7c392bc		no pull request number
+p6-petclinic	0f6e8614047bd74cf6223b4d8a858d2ed2824f8a		no pull request number
+p6-petclinic	f182358d02e4a68e52bdbabf55ca7800288511e7		no pull request number
+p6-petclinic	e0db9b184e028d41bcb626f3cbf03a942f67e104		no pull request number
+p6-petclinic	51045d1648dad955df586150c1a1a6e22ef400c2		no pull request number
+p6-petclinic	b3ee2c53e76e9267f03551a7cd36b0983c859c56		no pull request number
+p6-petclinic	b11afec3af05e8ff5156566aa014f2036b276647		no pull request number
+p6-petclinic	1312314e4ef7493f11596313d40c7ecb8429aed3		no pull request number
+p6-petclinic	9a5d50cf5343558e12b528f7299af8698fb753fc		no pull request number
+p6-petclinic	a2c2ef994340d3970eb6db51247456a51bb161f8		no pull request number
+p6-petclinic	753d35c2f84432d88c0f3b61c9302a16069b78dd		no pull request number
+p6-petclinic	3c06fbfc1e42eb40802e0d0ca989bc9226755804		no pull request number
+p6-petclinic	45649e015752726c9db0e1a33128b367a92a97be		no pull request number
+p6-petclinic	a6efbed773f61a271c071461326940786998722e		no pull request number
+p6-petclinic	c7ee170434ec3e369fdc9201290ba2ea4c92b557		no pull request number
+p6-petclinic	f1e0e22b883e185e680d44b264fb73a8efcff8b9		no pull request number
+p6-petclinic	edf4db28affcc4741c79850a3d95bc3f177b5ff9		no pull request number
+p6-petclinic	7ba7f8449ed7c0ad12b6d4ba1d66e588a4f9c1e3		no pull request number
+p6-petclinic	c71ccfd855d06f7c7ccebbad04e927e1957f269a		no pull request number
+p6-petclinic	37c7f98bf15483f79520921835dee566b382152b		no pull request number
+p6-petclinic	e316074300de4761f7b100a21423525e8b8ecdc5		no pull request number
+p6-petclinic	a4fcf04c932031463dc7eb1ed9f1e05b402c13c0		no pull request number
+p6-petclinic	ab1d5364a0a49d260b52bea2bfdfe804d8a36f7a	2188	1 changed files
+p6-petclinic	987613eb4958f25ec3b137fd860cf915f516f0ec		no pull request number
+p6-petclinic	5149abbc90a6710fdb5e8aa0d0530b093e4a80cd		no pull request number
+p6-petclinic	8f5f58cb01260806700aa71b3d1d3bbe4c8344d4		no pull request number
+p6-petclinic	95f7e82ad5fd16114d4655d29196566d48d0ea9d		no pull request number
+p6-petclinic	2beb2380a32ad88cc1c89dbad9235189c803a830		no pull request number
+p6-petclinic	fd4361b118931e07a7a1bde04750ec32a5fdb56e		no pull request number
+p6-petclinic	3e1ce239f4488f20abda24441388a515ea55a815		no pull request number
+p6-petclinic	134c5a3f9dae78e4ca3e0ac8c6c236c49695b572		no pull request number
+p6-petclinic	44d5f2100b1b829bc9fa10248ee841f5d1b28b2d		no pull request number
+p6-petclinic	a9b7c6b4cdaae88a385935679672d040b786a71a		no pull request number
+p6-petclinic	828940e5a1bc51ce1e49410bc1dcf6c4139ea51f		no pull request number
+p6-petclinic	fc1c7490edb484dddcf39d336422d308925c04a4		no pull request number
+p6-petclinic	8f08b38f2c8412b9298f63e79e5e830ae247cd6e		no pull request number
+p6-petclinic	37d53152a08a5de9d225c7f25f41b77c5d8b3cae		no pull request number
+p6-petclinic	b5a630b1994b5b2f3f590d1c398612cf6b955a59		no pull request number
+p6-petclinic	9725f6d15450cd7838168209cd04b7d446936821		no pull request number
+p6-petclinic	645c85278bed6dac6aa2c521cfd07498e7756fb4		no pull request number
+p6-petclinic	6feeae0f13e0e258eedc99832416b42bb13779b1		no pull request number
+p6-petclinic	7deaa78575fa9f967256302cc6a5e2487bb31162		no pull request number
+p6-petclinic	684adfe2ba18bf376046db35ffc23a8dca1bd530	2016	TAKEN
