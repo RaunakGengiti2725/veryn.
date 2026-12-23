@@ -1,4 +1,4 @@
-use super::report::display_path;
+use super::report::{display_path, finding, unflagged};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,19 +34,6 @@ fn retained(diff: &Value) -> usize {
         .count()
 }
 
-fn finding(side: &Value) -> bool {
-    matches!(
-        text(&side["state"]),
-        "StaticCandidate" | "ReproducedViolation" | "ReproducedRegression"
-    )
-}
-
-fn unflagged(doc: &Value) -> impl Iterator<Item = &Value> {
-    rows(&doc["diff"]["entries"])
-        .iter()
-        .filter(|entry| entry["attention"] == false && finding(&entry["head"]))
-}
-
 fn prior(doc: &Value) -> Option<String> {
     let mut facts = Vec::new();
     for known in [true, false] {
@@ -54,7 +41,7 @@ fn prior(doc: &Value) -> Option<String> {
         if let Some(first) = group.next() {
             let n = 1 + group.count() as u64;
             let at = display_path(text(&first["head"]["at"]));
-            facts.push(if known {
+            facts.push(if known && doc["empty_comparison"] != true {
                 format!(
                     "{n} permission check{} already looked missing before this change{at}",
                     plural(n)
@@ -70,10 +57,14 @@ fn prior(doc: &Value) -> Option<String> {
     }
     let calls = count(&doc["already_unmatched"]);
     if calls > 0 {
-        facts.push(format!(
-            "{calls} call{} had no matching route before this change either",
-            plural(calls)
-        ));
+        facts.push(if doc["empty_comparison"] == true {
+            format!("{calls} call{} without a matching route", plural(calls))
+        } else {
+            format!(
+                "{calls} call{} had no matching route before this change either",
+                plural(calls)
+            )
+        });
     }
     (!facts.is_empty()).then(|| format!("  ! {} (veryn why)", facts.join(", ")))
 }
@@ -328,7 +319,9 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
     let prior = prior(doc);
     let reasons = gaps(doc);
     let folder = text(&doc["receipt"]).contains("no git, comparing folders");
-    if !folder
+    let empty = doc["empty_comparison"] == true;
+    if !empty
+        && !folder
         && (no_changes || recorded > 0)
         && issue.is_none()
         && deleted.is_none()
@@ -350,7 +343,14 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
         ));
     }
 
-    let title = if folder {
+    let title = if empty {
+        let next = if doc["has_parent"] == true {
+            "run veryn check HEAD~1"
+        } else {
+            "there is no earlier commit here"
+        };
+        format!("nothing to compare, the last commit was not checked, {next}")
+    } else if folder {
         "no Git repository, compared this folder with an empty one".into()
     } else if stopped_graph(doc) {
         match git_count {
@@ -388,7 +388,7 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
         && (diff["complete"] != true
             || diff["base"]["complete"] != true
             || diff["head"]["complete"] != true);
-    let uncertain = rows(&doc["issues"]).is_empty() && doc["clean"] != true;
+    let uncertain = !empty && rows(&doc["issues"]).is_empty() && doc["clean"] != true;
     if reasons.is_empty() && (total > 0 || uncertain || incomplete) {
         reasons.push("not everything could be checked".into());
     }
@@ -407,7 +407,7 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
         lines[2].push_str(&previous);
     }
     let checks = retained(&doc["diff"]);
-    if checks > 0 && lines.len() < 5 {
+    if !empty && checks > 0 && lines.len() < 5 {
         lines.insert(
             1,
             format!(
@@ -505,7 +505,9 @@ fn scan_reasons(doc: &Value, side: &str, lines: &mut Vec<String>) -> u64 {
 pub(super) fn why(doc: &Value) -> String {
     let mut lines = vec![text(&doc["receipt"]).to_owned()];
     let label = text(&doc["base"]["label"]);
-    if !label.is_empty() && label != "not checked" {
+    if let Some(reason) = super::super::report::empty_reason(doc, false) {
+        lines.push(reason);
+    } else if !label.is_empty() && label != "not checked" {
         lines.push(format!(
             "Comparing against {}.",
             crate::summary::escape(label)
@@ -536,7 +538,7 @@ pub(super) fn why(doc: &Value) -> String {
         }
     }
     for entry in unflagged(doc) {
-        let detail = if finding(&entry["base"]) {
+        let detail = if doc["empty_comparison"] != true && finding(&entry["base"]) {
             "already looked missing before this change"
         } else {
             "looks missing, veryn cannot say since when"
@@ -546,7 +548,12 @@ pub(super) fn why(doc: &Value) -> String {
             display_path(text(&entry["head"]["at"]))
         ));
     }
-    if count(&doc["already_unmatched"]) > 0 {
+    if count(&doc["already_unmatched"]) > 0 && doc["empty_comparison"] == true {
+        lines.push(format!(
+            "Calls without a matching route: {}",
+            doc["already_unmatched"]
+        ));
+    } else if count(&doc["already_unmatched"]) > 0 {
         lines.push(format!(
             "Calls without a matching route before this change: {}",
             doc["already_unmatched"]

@@ -344,11 +344,12 @@ fn warnings(out: &mut String, doc: &Value) {
         .iter()
         .map(|i| (i["kind"].as_str(), i["at"].as_str().unwrap_or("")))
         .collect();
+    let empty = doc["empty_comparison"] == true;
     for previous in [true, false] {
         let mut missing = entries.iter().filter(|row| {
             row["attention"] == false
                 && candidate(&row["head"]["state"])
-                && candidate(&row["base"]["state"]) == previous
+                && (!empty && candidate(&row["base"]["state"])) == previous
                 && !listed.contains(&(row["class"].as_str(), location(row)))
         });
         if let Some(first) = missing.next() {
@@ -364,12 +365,12 @@ fn warnings(out: &mut String, doc: &Value) {
     }
     if let Some(n) = doc["already_unmatched"].as_u64().filter(|n| *n > 0) {
         let noun = if n == 1 { "call" } else { "calls" };
-        warning(
-            out,
-            &format!("{n} {noun} already had no matching route before this change"),
-            "",
-            0,
-        );
+        let message = if empty {
+            format!("{n} {noun} without a matching route")
+        } else {
+            format!("{n} {noun} already had no matching route before this change")
+        };
+        warning(out, &message, "", 0);
     }
 }
 

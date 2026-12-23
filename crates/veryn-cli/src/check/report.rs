@@ -306,6 +306,49 @@ pub(super) fn display_path(s: &str) -> String {
     }
 }
 
+pub(super) fn finding(side: &Value) -> bool {
+    matches!(
+        text(&side["state"]),
+        "StaticCandidate" | "ReproducedViolation" | "ReproducedRegression"
+    )
+}
+
+pub(super) fn unflagged(doc: &Value) -> impl Iterator<Item = &Value> {
+    rows(&doc["diff"]["entries"])
+        .iter()
+        .filter(|entry| entry["attention"] == false && finding(&entry["head"]))
+}
+
+pub(super) fn empty_reason(doc: &Value, include_findings: bool) -> Option<String> {
+    if doc["empty_comparison"] != true {
+        return None;
+    }
+    let head = &doc["head"]["commit"];
+    let mut reason = if head.is_string() && head != &doc["base"]["commit"] {
+        let label = crate::summary::escape(text(&doc["base"]["label"]));
+        format!("The last commit is already part of {label} and was not checked")
+    } else {
+        "Nothing to compare, the last commit was not checked".to_owned()
+    };
+    if doc["has_parent"] != true {
+        reason.push_str(", there is no earlier commit here");
+    }
+    reason.push('.');
+    if include_findings {
+        match unflagged(doc).count() {
+            0 => {}
+            1 => reason.push_str(" 1 permission check looks missing, veryn cannot say since when."),
+            n => reason.push_str(&format!(
+                " {n} permission checks look missing, veryn cannot say since when."
+            )),
+        }
+    }
+    if doc["has_parent"] == true {
+        reason.push_str(" Run veryn check HEAD~1.");
+    }
+    Some(reason)
+}
+
 pub(super) fn brief(doc: &Value) -> String {
     if doc["clean"] == true {
         return String::new();
@@ -317,6 +360,11 @@ pub(super) fn brief(doc: &Value) -> String {
         );
     }
     let issues = rows(&doc["issues"]);
+    if issues.is_empty()
+        && let Some(reason) = empty_reason(doc, true)
+    {
+        return format!("Incomplete check. {reason}");
+    }
     let suffix = match doc["timeout_stage"].as_str() {
         Some(stage) if issues.is_empty() => {
             return format!(
@@ -440,7 +488,8 @@ pub(super) fn finish(mut doc: Value, graph: Value, skipped: u64) -> Value {
     .iter()
     .all(|k| counts[*k].is_u64());
     let diff = &doc["diff"];
-    let clean = has_counts
+    let clean = doc["empty_comparison"] != true
+        && has_counts
         && !unavailable
         && graph["nodes"].is_array()
         && graph["edges"].is_array()
@@ -526,6 +575,10 @@ pub(super) fn summary(doc: &Value, agent: bool) -> String {
             out.push_str(&format!("Comparing against {label}.\n"));
         }
     }
+    if let Some(reason) = empty_reason(doc, true) {
+        out.push_str(&reason);
+        out.push('\n');
+    }
     if doc["clean"] == true {
         out.push_str("No regression found in what was checked.\n");
     } else if rows(&doc["issues"]).is_empty() {
@@ -567,6 +620,27 @@ mod tests {
             combine(diff, pair(http), pair(rpc), Value::Null, "not_needed"),
             graph,
         )
+    }
+
+    #[test]
+    fn empty_comparison_counts_only_unflagged_findings_and_preserves_issues() {
+        let (mut doc, graph) = clean();
+        doc["empty_comparison"] = json!(true);
+        doc["has_parent"] = json!(true);
+        doc["diff"]["entries"] = json!([
+            {"attention":false,"head":{"state":"StaticCandidate"}},
+            {"attention":false,"head":{"state":"ReproducedViolation"}},
+            {"attention":false,"head":{"state":"Unknown"}},
+            {"attention":true,"head":{"state":"StaticCandidate"}}
+        ]);
+        let mut result = finish(doc, graph, 0);
+        assert_eq!(result["clean"], false);
+        assert_eq!(
+            summary(&result, true),
+            "Incomplete check. Nothing to compare, the last commit was not checked. 2 permission checks look missing, veryn cannot say since when. Run veryn check HEAD~1.\n"
+        );
+        result["issues"] = json!([{"kind":"lost","at":"a.ts:1","hint":"Check the write."}]);
+        assert!(brief(&result).contains("Check the write."));
     }
 
     #[test]

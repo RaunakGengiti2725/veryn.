@@ -195,6 +195,8 @@ pub(super) struct Pair {
     pub label: String,
     pub commit: Option<String>,
     pub head_commit: Option<String>,
+    /// Present when the automatic base leaves no commit of HEAD to check.
+    pub empty_comparison_has_parent: Option<bool>,
     pub git_directory: bool,
     pub guards: Vec<serde_json::Value>,
     pub folders: bool,
@@ -302,6 +304,7 @@ pub(super) fn directories(base: &Path, head: &Path) -> Result<Pair> {
         label: "base".into(),
         commit: None,
         head_commit: None,
+        empty_comparison_has_parent: None,
         git_directory: false,
         guards: vec![],
         folders: true,
@@ -761,10 +764,13 @@ pub(super) fn prepare(
             Ok::<_, String>((base, head, open, filters))
         })?;
         let mut head_commit = None;
+        let mut implicit_head = None;
         if reference.is_none() && !staged && !edited(&base, &head, &open) {
             match fork(root, &id, merge_base)? {
                 Some(fork) => {
-                    // With an open path the head side need not be this commit.
+                    if open.is_empty() {
+                        implicit_head = Some(id.clone());
+                    }
                     head_commit = commit.filter(|_| fork.tip && open.is_empty());
                     label = fork.label;
                     (_, (base, commit, id)) = committed(root, &fork.revision, &mut batch)?;
@@ -774,10 +780,20 @@ pub(super) fn prepare(
                 None => {}
             }
         }
-        Ok(Some((base, commit, id, head, head_commit, open, filters)))
+        Ok(Some((
+            base,
+            commit,
+            id,
+            head,
+            head_commit,
+            implicit_head,
+            open,
+            filters,
+        )))
     })();
     let status = batch.close();
-    let Some((base, commit, id, mut head, head_commit, open, filters)) = result? else {
+    let Some((base, commit, id, mut head, head_commit, implicit_head, open, filters)) = result?
+    else {
         status?;
         return Ok(None);
     };
@@ -799,12 +815,56 @@ pub(super) fn prepare(
         label,
         commit,
         head_commit,
+        empty_comparison_has_parent: None,
         git_directory: root
             .join(".git")
             .symlink_metadata()
             .is_ok_and(|m| m.is_dir()),
     };
-    pair.changes = changes(root, &id, staged, &filters, &pair, &open);
+    pair.changes = changes(root, &id, staged, &filters, (&pair.base, &pair.head), &open);
+    if let Some(head) = implicit_head
+        && !matches!(
+            git(root)
+                .args(["merge-base", "--is-ancestor", &head, &id])
+                .output()
+                .ok()
+                .and_then(|o| o.status.code()),
+            Some(1)
+        )
+    {
+        // A Git error cannot establish that HEAD has commits of its own.
+        // Only Git sees a mode change. Compare modes against the original HEAD,
+        // since changes against a newer default tip may belong to that tip.
+        let edited = if head == id {
+            pair.changes.as_ref().is_some_and(|c| !c.is_empty())
+        } else {
+            changes(
+                root,
+                &head,
+                false,
+                &filters,
+                (&pair.head, &pair.head),
+                &open,
+            )
+            .is_some_and(|c| !c.is_empty())
+        };
+        if !edited {
+            let parent = format!("{head}~1^{{commit}}");
+            pair.empty_comparison_has_parent = Some(
+                read(
+                    root,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        "--end-of-options",
+                        &parent,
+                    ],
+                )
+                .is_ok(),
+            );
+        }
+    }
     let attrs = attributes(root, &pair, staged)?;
     pair.guard(&attrs);
     pair.guard_open(&open);
@@ -871,7 +931,7 @@ fn changes(
     id: &str,
     staged: bool,
     filters: &Filters,
-    pair: &Pair,
+    (base, head): (&Files, &Files),
     open: &BTreeSet<PathBuf>,
 ) -> Option<BTreeMap<PathBuf, String>> {
     let mut cmd = filters.git(root);
@@ -903,7 +963,7 @@ fn changes(
         };
         // Git also lists a file with a new time, or with other line ends in the
         // index. The snapshots know the content, and only the row knows the mode.
-        let equal = pair.base.get(&name) == pair.head.get(&name);
+        let equal = base.get(&name) == head.get(&name);
         if *code == "M" && old == new && equal && !open.contains(&name) {
             continue;
         }

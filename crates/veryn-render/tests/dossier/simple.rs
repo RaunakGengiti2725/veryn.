@@ -142,6 +142,22 @@ fn simple_reports_missing_checks_even_with_zero_issues() {
 }
 
 #[test]
+fn empty_comparison_cannot_date_missing_checks_or_unmatched_calls() {
+    let mut doc = good();
+    doc["clean"] = json!(false);
+    doc["empty_comparison"] = json!(true);
+    doc["already_unmatched"] = json!(2);
+    for side in ["base", "head"] {
+        doc["diff"]["entries"][0][side]["state"] = json!("StaticCandidate");
+    }
+    let front = opening(&doc);
+    assert!(front.contains("1 permission check looks missing, veryn cannot say since when"));
+    assert!(front.contains("src/a.ts:1:2"));
+    assert!(front.contains("2 calls without a matching route"));
+    assert!(!front.contains("before this change"));
+}
+
+#[test]
 fn simple_says_when_zero_counts_leave_a_check_incomplete() {
     let mut doc = good();
     doc["clean"] = json!(false);

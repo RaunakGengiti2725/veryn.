@@ -249,6 +249,10 @@ impl Evidence {
             let mut result = report::combine(diff, http, rpc, Value::Null, status);
             result["base"] = json!({"label":pair.label,"commit":pair.commit});
             result["head"] = json!({"label":head_label,"commit":pair.head_commit});
+            if let Some(has_parent) = pair.empty_comparison_has_parent {
+                result["empty_comparison"] = json!(true);
+                result["has_parent"] = json!(has_parent);
+            }
             result["not_checked"] = gaps;
             result["guard"] = json!(pair.guards);
             result["git_changes"] = pair.changes.as_ref().map_or(Value::Null, |changes| {

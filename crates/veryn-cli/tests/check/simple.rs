@@ -99,7 +99,14 @@ fn why_rechecks_the_current_files_and_prints_assumptions() {
     let before = String::from_utf8(invoke(&r, &["why"], 3).stdout).unwrap();
     assert!(before.contains("new version has no policy"));
     r.write("policy.toml", CHECK_POLICY);
-    let why = String::from_utf8(invoke(&r, &["why"], 0).stdout).unwrap();
+    // Restoring the policy leaves the initial commit with no edits to compare.
+    let why = String::from_utf8(invoke(&r, &["why"], 4).stdout).unwrap();
+    assert_eq!(
+        why.lines().nth(1),
+        Some(
+            "Nothing to compare, the last commit was not checked, there is no earlier commit here."
+        )
+    );
     assert!(
         why.contains("policy.toml")
             && why.contains("Assumptions")
@@ -350,8 +357,15 @@ fn git_file_and_stand_in_opener_use_the_actual_map_path() {
     let actual = outside.0.canonicalize().unwrap().join("linked git");
     fs::rename(r.0.join(".git"), &actual).unwrap();
     r.write(".git", &format!("gitdir: {}\n", actual.display()));
-    let out = receipt(&r, 0);
-    assert_eq!(out, "veryn. no changes on this branch\n");
+    let out = receipt(&r, 4);
+    assert_eq!(
+        out,
+        format!(
+            "veryn. nothing to compare, the last commit was not checked, run veryn check HEAD~1\n  map  {}/veryn/map.html   (veryn open)\n",
+            actual.display()
+        )
+    );
+    assert!(actual.join("veryn/map.html").is_file());
     r.write("policy.toml", CHECK_POLICY);
     let path = actual.join("veryn/map.html");
     let text = receipt(&r, 3);
