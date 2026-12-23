@@ -1,0 +1,116 @@
+/* The first line of a card stays the file name. Keep changed source separate
+   from status text, and preserve indentation without clipping long lines. */
+.lane button:has(.preview) { height: auto; min-height: 98px; padding: 13px 14px; align-content: start }
+.lane .action-pair button:has(.preview) { padding-top: 11px }
+.lane .action-pair button:has(.preview) .node-label { min-height: 25px }
+.lane button:has(.preview) :is(b,code) { white-space: normal; overflow-wrap: anywhere }
+.preview { display: grid; gap: 4px; padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--rule); overflow-wrap: anywhere; font: 13px/1.5 system-ui, sans-serif }
+.declaration, .edit, .uses { display: flex; align-items: baseline; gap: 9px; text-align: left; font: 13px/1.55 ui-monospace, monospace; unicode-bidi: isolate; min-width: 0 }
+.declaration { font-weight: 600; padding: 3px 0 }
+.declaration bdi { min-width: 0 }
+.declaration small, .source-note, .uses span { font: 12px/1.5 system-ui, sans-serif; color: var(--muted) }
+.declaration small { margin-left: auto }
+.declaration > span { display: inline-block; min-width: 21px; text-align: center; font-weight: 700; border-radius: 5px; background: #8090af20; color: var(--link) }
+.edit { border-radius: 5px; padding: 5px 8px; tab-size: 2; white-space: pre-wrap }
+.edit > span { flex: none; user-select: none; font-size: 12px; font-weight: 700 }
+.edit.removed, .declaration.removed > span { background: var(--minus); color: var(--danger) }
+.edit.added, .declaration.added > span { background: var(--plus); color: var(--pass) }
+[data-mode=Before] .preview .added, [data-mode=After] .preview .removed,
+[data-mode=Before] .preview .review-reason, [data-mode=Before] .review-link { display: none }
+.preview .review-reason { color: var(--ink); font-weight: 500 }
+.wires .review-link { stroke: var(--danger); stroke-width: 2; fill: none; pointer-events: none }
+.wires .review-link circle { fill: var(--danger); stroke: none }
+.cluster:has(.preview) .wires:not(.measured) { visibility: hidden }
+
+.review { --minus:#ffe6eb; --plus:#e0f6ee; --danger:#93243c; --pass:#106149 }
+.dark .review { --minus:#402433; --plus:#143735; --danger:#ffa6b4; --pass:#8ce3c9 }
+.cluster:has(.preview) .wires { height: calc(100% - 12px) }
+.action-pair:has(.node .preview) .quick { top: 8px; transform: none }
+.action-pair .node:has(.preview) b { margin-right: 0 }
+.action-pair .node:has(.preview) .node-label { padding-right: 116px; white-space: normal }
+
+/* Before contains ordinary source, without a later review verdict. */
+[data-mode=Before] :is(.node,.compact-node,.action-pair):has(.review-reason),
+[data-mode=Before] .declaration > span,
+[data-mode=Before] .signal-unit small { display: none }
+[data-mode=Before] .edit.removed { background: transparent; color: var(--ink) }
+[data-mode=Before] .edit.removed > span { display: none }
+.review:has(.preview) .lane-names { padding-block: 10px }
+.review:has(.preview) h1 { font-size: clamp(23px,2.1vw,29px); margin: 12px 0 6px }
+.review:has(.preview) .trust { padding-block: 8px; margin: 10px 0 6px }
+.review:has(.preview) .trust div { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; padding-inline: 12px }
+.review:has(.preview) .trust dd { margin: 0; font-size: 13px }
+.review:has(.preview) .scope { margin-block: 5px }
+.review:has(.preview) .key { margin: 7px 0; gap: 4px 12px }
+@media (min-width: 1200px) {
+  .review:has(.preview) h1 { display: inline-block; margin-right: 15px }
+  .review:has(.preview) .snapshot { display: contents }
+  .review:has(.preview) .revisions { display: inline-flex; vertical-align: middle }
+}
+@media (max-width: 940px) {
+  .review:has(.preview) .grid { min-width: 0 }
+  .review:has(.preview) .lane-names { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .review:has(.preview) .lane-body { display: flex; flex-direction: column; padding: 0 12px }
+  .review:has(.preview) .lane-body .lane:first-of-type { order: 3 }
+  .review:has(.preview) .wires { display: none }
+  .review:has(.preview) .lane:not(:empty)::before { display: block; margin-top: 10px; font-weight: 600; font-size: 13px }
+  .review:has(.preview) .lane:nth-of-type(1):not(:empty)::before { content: 'Files that depend on it' }
+  .review:has(.preview) .lane:nth-of-type(2):not(:empty)::before { content: 'Changed files' }
+  .review:has(.preview) .lane:nth-of-type(3):not(:empty)::before { content: 'What to check' }
+  .review:has(.preview) .lane:empty { display: none }
+  .review:has(.preview) .node { margin: 5px 0 }
+  .review:has(.preview) .trust { grid-template-columns: 1fr; gap: 4px }
+}
+
+.metrics { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 22px; font-size: 15px; letter-spacing: -.015em; font-weight: 550 }
+.metrics strong { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--muted); vertical-align: -2px }
+.metrics .loss, .metrics .loss strong, .review .key .minus { color: var(--danger) }
+.metrics .changed strong { color: var(--link) }
+.review .key .plus { color: var(--pass) }
+.review:has(.preview) .key span::before { content: '~'; text-align: center; width: 16px; height: auto; line-height: 1; font-family: ui-monospace, monospace; font-weight: bold; border-radius: 0; border-bottom: 2px solid; background: none }
+.review:has(.preview) .key .minus::before { content: '−'; border-bottom-style: dashed }
+.review:has(.preview) .key .plus::before { content: '+' }
+.review:has(.preview) .key [data-tone=red]::before { content: '!' }
+.review:has(.preview) .key [data-tone=amber]::before { content: '!'; border-bottom-style: dotted }
+.review:has(.preview) .key [data-tone=gray]::before { content: '?'; border-bottom-style: dashed }
+.review:has(.preview) .key [data-tone=neutral]::before { content: 'i'; border-bottom-style: dotted }
+.review:has(.preview) .key [data-tone=green]::before { content: '✓' }
+[data-mode=Before] :is(.metrics .loss,.key .minus,.key .plus,.comparison),
+[data-mode=Before] .more.only-signals { display: none }
+.review .grid { position: relative }
+.review .grid > .review-wires { height: 100%; top: 0; pointer-events: none; overflow: visible }
+@media (min-width: 1200px) {
+  .review:has(.metrics) .revisions { font-size: 12px; gap: 8px }
+  .review:has(.metrics) .trust { margin-top: 5px }
+}
+@media (max-width: 940px) {
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; font-size: 13px }
+  .metrics strong { font-size: 21px }
+  .review:has(.preview) .scope { font-size: 12px }
+  .review:has(.preview) .revisions { font-size: 11px; gap: 4px 8px }
+  .review:has(.preview) .trust div { border: none }
+}
+@media (max-width: 600px) {
+  body:has(.review .preview) header .wrap { gap: 8px; padding-block: 8px }
+  .review:has(.preview) .key { gap: 3px 9px }
+  .review:has(.preview) .key small { line-height: 1.3 }
+  .review:has(.preview) .trust { margin-block: 6px; gap: 2px }
+  .review:has(.preview) .cluster { padding-top: 0 }
+  .lane .node:has(.preview) { padding: 8px 12px; gap: 1px }
+  .lane .action-pair .node:has(.preview) { padding-top: 7px }
+  .action-pair:has(.node .preview) .quick { top: 4px }
+  .preview { margin-top: 5px; padding-top: 5px }
+}
+
+/* These shortcuts duplicate the action below the map. Keep them available
+   on touch screens and bring them into view with keyboard focus. */
+@media (hover:hover) and (pointer:fine) {
+  .review:has(.preview) .action-pair:not(:hover):not(:focus-within) .quick { opacity: 0; pointer-events: none }
+}
+.review:has(.preview) .wires text[transform] { font-size: 10px; stroke-width: 3px }
+.review:has(.preview):not(:has(.edit.added,.declaration.added)) .key .plus,
+.review:has(.preview):not(:has(.edit.removed,.declaration.removed)) .key .minus,
+.review:has(.preview):not(:has(.lane [data-tone=amber])) .key [data-tone=amber],
+.review:has(.preview):not(:has(.lane [data-tone=gray])) .key [data-tone=gray],
+.review:has(.preview):not(:has(.lane:last-child [data-tone=neutral])) .key [data-tone=neutral],
+.review:has(.preview):not(:has(.lane [data-tone=red])) .key [data-tone=red] { display: none }

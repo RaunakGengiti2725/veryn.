@@ -241,3 +241,105 @@
   });
   document.querySelector('.actions').hidden = false;
 })();
+// Inline code gives cards variable heights. Measure the actual rows without
+// changing the recorded graph, the trace or the full connection index.
+(() => {
+  const root = document.querySelector('.review');
+  const grid = root?.querySelector('.grid');
+  if (!grid?.querySelector('.preview')) return;
+  const cards = new Map(Array.from(grid.querySelectorAll('.node,.compact-node'),
+    el => [el.dataset.open, el]));
+  const rows = [];
+  for (const group of grid.querySelectorAll('.cluster')) {
+    const svg = group.querySelector('.wires');
+    const first = group.querySelector('.lane');
+    const lane = el => el.closest('.lane') === first ? 20 : 370;
+    const wires = [];
+    for (const wire of svg.querySelectorAll('g[data-peer]')) {
+      const from = cards.get(wire.dataset.open);
+      const to = cards.get(wire.dataset.peer);
+      if (from && to) wires.push({wire, from, to, left: lane(from), right: lane(to)});
+    }
+    rows.push({svg, wires});
+  }
+
+  // Review lines span the whole grid, including the expanded rows past
+  // the first six cards. They are independent of the import arrows.
+  const make = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  const layer = make('svg');
+  layer.setAttribute('class', 'wires review-wires');
+  layer.setAttribute('aria-hidden', 'true');
+  const links = [];
+  for (const reason of grid.querySelectorAll('.review-reason[data-file]')) {
+    const file = cards.get(reason.dataset.file);
+    const target = reason.closest('button');
+    const unit = file?.querySelector('.declaration[data-unit="' + reason.dataset.unit + '"]');
+    if (!unit || !target) continue;
+    const link = make('g');
+    link.setAttribute('class', 'review-link');
+    const path = make('path'), dot = make('circle');
+    dot.setAttribute('r', '4');
+    link.append(path, dot);
+    layer.append(link);
+    links.push({file, unit, reason, target, link, path, dot});
+  }
+  if (links.length) grid.append(layer);
+  for (const more of grid.querySelectorAll('.more')) {
+    if (!more.querySelector('.compact-node:not(:has(.review-reason))')) more.classList.add('only-signals');
+  }
+
+  function redraw() {
+    const frame = grid.getBoundingClientRect();
+    if (!frame.width || innerWidth <= 940) return;
+    const bounds = new Map(Array.from(cards.values(), el => [el, el.getBoundingClientRect()]));
+    const middle = r => r.top + r.height / 2;
+    for (const {svg, wires} of rows) {
+      const box = svg.getBoundingClientRect();
+      if (!box.height) continue;
+      svg.setAttribute('viewBox', '0 0 1000 ' + box.height);
+      for (const {wire, from, to, left, right} of wires) {
+        const x = left < right ? left + 260 : left;
+        const end = left > right ? right + 260 : right;
+        const y = middle(bounds.get(from)) - box.top - 2;
+        const dest = middle(bounds.get(to)) - box.top + 2;
+        const mid = left === right ? x - 16 : 325;
+        const tail = end + (x <= end ? -10 : 10);
+        wire.querySelector('path').setAttribute('d', 'M' + x + ' ' + y + ' C' + mid + ' ' + y + ' ' + mid + ' ' + dest + ' ' + end + ' ' + dest);
+        const arrow = wire.querySelector('.arrow');
+        if (arrow) arrow.setAttribute('points', [end,dest,tail,dest-5,tail,dest+5].join(' '));
+        const dot = wire.querySelector('circle');
+        if (dot) dot.setAttribute('cy', dest);
+        const label = wire.querySelector('text');
+        if (label) {
+          const center = (y + dest) / 2;
+          if (label.hasAttribute('transform')) label.setAttribute('transform', 'translate(' + (x - 10) + ' ' + center + ') rotate(-90)');
+          else label.setAttribute('y', center - 6);
+        }
+      }
+      svg.classList.add('measured');
+    }
+    for (const {file,unit,reason,target,link,path,dot} of links) {
+      const left = bounds.get(file), right = bounds.get(target);
+      const start = unit.getBoundingClientRect(), finish = reason.getBoundingClientRect();
+      if (!start.height || !finish.height) {
+        link.setAttribute('visibility', 'hidden');
+        continue;
+      }
+      link.removeAttribute('visibility');
+      const x = left.right - frame.left, end = right.left - frame.left;
+      const a = middle(start) - frame.top, b = middle(finish) - frame.top;
+      const mid = (x + end) / 2;
+      path.setAttribute('d', 'M' + x + ' ' + a + ' C' + mid + ' ' + a + ' ' + mid + ' ' + b + ' ' + end + ' ' + b);
+      dot.setAttribute('cx', end);
+      dot.setAttribute('cy', b);
+    }
+  }
+  if ('ResizeObserver' in window) {
+    const observer = new ResizeObserver(redraw);
+    observer.observe(grid);
+    for (const card of cards.values()) observer.observe(card);
+  }
+  new MutationObserver(redraw).observe(root, {attributes: true, attributeFilter: ['data-mode']});
+  grid.addEventListener('toggle', redraw, true);
+  redraw();
+})();

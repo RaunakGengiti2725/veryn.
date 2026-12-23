@@ -152,6 +152,21 @@ fn relative_imports() {
     }
 }
 
+/// Nothing may be left, or the import does not count as one that stays in its file.
+#[test]
+fn an_initializer_that_takes_its_own_names_leads_nowhere() {
+    let source =
+        "VERSION = 1\ndef f():\n    from . import VERSION\n    from p import VERSION as v\n";
+    let own = module(source).unwrap();
+    let index = Index::new([("p/__init__.py", Some(&own))], []);
+    let found: Vec<_> = own
+        .imports
+        .iter()
+        .map(|import| index.resolve("p/__init__.py", import))
+        .collect();
+    assert_eq!(found, [Found::default(), Found::default()]);
+}
+
 #[test]
 fn a_name_of_the_initializer_hides_the_submodule_of_that_name() {
     let settled = "p/__init__.py";

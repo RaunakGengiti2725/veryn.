@@ -19,6 +19,8 @@ pub(super) enum Reason {
 pub(super) struct Found {
     /// The files that the statement names.
     pub targets: BTreeSet<String>,
+    /// The names that it takes from a target, if the reader tells them.
+    pub names: std::collections::BTreeMap<String, BTreeSet<String>>,
     /// Files that the import passes or only declares: the initializer of a
     /// Python package, `mod a;` in Rust. An edge, but no way to a second hop.
     pub passages: BTreeSet<String>,
@@ -28,6 +30,13 @@ pub(super) struct Found {
 }
 
 impl Found {
+    /// The import takes one name, or [`super::ALL`], from a file.
+    pub fn take(&mut self, path: &str, name: &str) {
+        self.targets.insert(path.to_owned());
+        let names = self.names.entry(path.to_owned()).or_default();
+        names.insert(name.to_owned());
+    }
+
     /// An import that stays in its own file leads to that file.
     pub fn or_own(mut self, importer: &str) -> Self {
         if self == Self::default() {
@@ -51,8 +60,12 @@ impl From<Found> for Resolved {
                 })
                 .collect()
         };
+        let names = found.names.into_iter();
         Self {
             targets: paths(found.targets),
+            names: names
+                .filter_map(|(path, names)| Some((RepoPath::new(&path).ok()?, names)))
+                .collect(),
             passages: paths(found.passages),
             external: usize::from(found.external),
             unknown: unknown

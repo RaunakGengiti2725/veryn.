@@ -5,7 +5,7 @@
 //! `import.meta.glob`, `require.resolve` or a mock library, are not imports here.
 
 use super::{
-    Facts, Import, Lookup, Module, Read, Reader, Reason, Resolved, Tree,
+    ALL, Facts, Import, Lookup, Module, Read, Reader, Reason, Resolved, Tree,
     config::Projects,
     count,
     workspace::{Need, Place, below},
@@ -18,11 +18,14 @@ use crate::{
 use oxc_allocator::Allocator;
 use oxc_ast::{
     AstKind,
-    ast::{Expression, TSModuleReference},
+    ast::{BindingPattern, Expression, TSImportType, TSImportTypeQualifier, TSModuleReference},
 };
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
+use oxc_syntax::module_record::{
+    ExportExportName, ExportImportName, ImportImportName, ModuleRecord, NameSpan,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -109,6 +112,13 @@ const BUILTIN: [&str; 42] = [
     "zlib",
 ];
 
+/// The name of the export that an import without braces asks for.
+const DEFAULT: &str = "default";
+
+/// Exports by the name of their declaration: the default export, by its own name if the
+/// file gives it none, and each export whose declaration has another name.
+pub(super) type Exports = BTreeMap<String, String>;
+
 pub(super) struct Script;
 
 impl Reader for Script {
@@ -134,24 +144,22 @@ impl Reader for Script {
         let ty = SourceType::from_path(&lower)
             .map_err(|_| UnknownCause::SkippedFile)?
             .with_jsx(jsx);
-        Ok(Read {
-            imports: if long {
-                on_stack(STACK_SIZE, || read(text, ty))?
-            } else {
-                read(text, ty)?
-            },
-            facts: Facts::None,
-        })
+        if long {
+            on_stack(STACK_SIZE, || read(text, ty))
+        } else {
+            read(text, ty)
+        }
     }
 
     fn index<'t>(
         &self,
         tree: &'t Tree,
-        _: &'t BTreeMap<&'t RepoPath, &'t Facts>,
+        facts: &'t BTreeMap<&'t RepoPath, &'t Facts>,
     ) -> Box<dyn Lookup + 't> {
         Box::new(Index {
             scripts: tree.scripts().map(|files| (files, Resolver::new(files))),
             tree,
+            facts,
             projects: Projects::new(tree),
         })
     }
@@ -180,7 +188,7 @@ fn on_stack<T: Send>(
     })
 }
 
-fn read(text: &str, ty: SourceType) -> Result<Vec<Import>, UnknownCause> {
+fn read(text: &str, ty: SourceType) -> Result<Read, UnknownCause> {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, text, ty).parse();
     if parsed.fatal_error || !parsed.diagnostics.is_empty() {
@@ -188,16 +196,20 @@ fn read(text: &str, ty: SourceType) -> Result<Vec<Import>, UnknownCause> {
     }
     let breaks: Vec<usize> = text.match_indices('\n').map(|(i, _)| i).collect();
     let line = |offset: u32| count(breaks.partition_point(|&b| b < offset as usize) + 1);
-    let mut found = BTreeSet::new();
-    for (specifier, requests) in &parsed.module_record.requested_modules {
+    let record = &parsed.module_record;
+    let mut found = BTreeMap::<(u32, Module), BTreeSet<String>>::new();
+    for (specifier, requests) in &record.requested_modules {
         for request in requests {
-            found.insert((
-                line(request.span.start),
-                Module::Literal(specifier.as_str().to_owned()),
-            ));
+            let module = Module::Literal(specifier.as_str().to_owned());
+            found.entry((line(request.span.start), module)).or_default();
         }
     }
-    if !parsed.module_record.dynamic_imports.is_empty()
+    for (request, name) in requested_names(record) {
+        let module = Module::Literal(request.name.as_str().to_owned());
+        let names = found.entry((line(request.span.start), module)).or_default();
+        names.insert(name.to_owned());
+    }
+    if !record.dynamic_imports.is_empty()
         || text.contains("require")
         || (ty.is_typescript() && import_call(text))
     {
@@ -205,13 +217,22 @@ fn read(text: &str, ty: SourceType) -> Result<Vec<Import>, UnknownCause> {
             .with_build_nodes(true)
             .build(&parsed.program);
         let scopes = built.semantic.scoping();
-        for node in built.semantic.nodes().iter() {
-            let (start, module) = match node.kind() {
-                AstKind::ImportExpression(call) => (call.span.start, requested(&call.source)),
-                AstKind::TSImportType(ty) => (ty.span.start, literal(ty.source.value.as_str())),
+        let nodes = built.semantic.nodes();
+        for node in nodes.iter() {
+            let around = nodes.ancestor_kinds(node.id());
+            let (start, module, names) = match node.kind() {
+                AstKind::ImportExpression(call) => {
+                    let names = taken(around, true);
+                    (call.span.start, requested(&call.source), names)
+                }
+                AstKind::TSImportType(ty) => {
+                    let module = literal(ty.source.value.as_str());
+                    (ty.span.start, module, qualifier(ty))
+                }
                 AstKind::TSImportEqualsDeclaration(import) => match &import.module_reference {
                     TSModuleReference::ExternalModuleReference(module) => {
-                        (import.span.start, literal(module.expression.value.as_str()))
+                        let module = literal(module.expression.value.as_str());
+                        (import.span.start, module, None)
                     }
                     _ => continue,
                 },
@@ -232,23 +253,121 @@ fn read(text: &str, ty: SourceType) -> Result<Vec<Import>, UnknownCause> {
                         Some(source) if !own => requested(source),
                         _ => Module::Dynamic,
                     };
-                    (call.span.start, module)
+                    (call.span.start, module, taken(around, false))
                 }
                 _ => continue,
             };
-            found.insert((line(start), module));
+            let names = names.unwrap_or_else(|| BTreeSet::from([ALL.to_owned()]));
+            found
+                .entry((line(start), module))
+                .or_default()
+                .extend(names);
         }
     }
-    Ok(found
-        .into_iter()
-        .enumerate()
-        .map(|(index, (line, module))| Import {
-            line,
-            module,
-            names: vec![],
-            index,
-        })
-        .collect())
+    let imports = found.into_iter().enumerate();
+    Ok(Read {
+        imports: imports
+            .map(|(index, ((line, module), names))| Import {
+                line,
+                module,
+                names: names.into_iter().collect(),
+                index,
+            })
+            .collect(),
+        facts: Facts::Script(exports(record)),
+    })
+}
+
+/// What static imports and exports from another module ask for.
+fn requested_names<'r>(
+    record: &'r ModuleRecord<'_>,
+) -> impl Iterator<Item = (&'r NameSpan<'r>, &'r str)> {
+    let imports = record.import_entries.iter().map(|entry| {
+        let name = match &entry.import_name {
+            ImportImportName::Name(name) => name.name.as_str(),
+            ImportImportName::Default(_) => DEFAULT,
+            ImportImportName::NamespaceObject | ImportImportName::Source(_) => ALL,
+        };
+        (&entry.module_request, name)
+    });
+    let passed_on = record.indirect_export_entries.iter();
+    let passed_on = passed_on.chain(&record.star_export_entries);
+    imports.chain(passed_on.filter_map(|entry| {
+        let name = match &entry.import_name {
+            ExportImportName::Name(name) => name.name.as_str(),
+            _ => ALL,
+        };
+        Some((entry.module_request.as_ref()?, name))
+    }))
+}
+
+fn exports(record: &ModuleRecord<'_>) -> Exports {
+    let mut found = Exports::new();
+    let entries = record.local_export_entries.iter();
+    for entry in entries.chain(&record.indirect_export_entries) {
+        let name = match &entry.export_name {
+            ExportExportName::Name(name) => name.name.as_str(),
+            ExportExportName::Default(_) => DEFAULT,
+            ExportExportName::Null => continue,
+        };
+        let own = entry.local_name.name().map_or(name, |own| own.as_str());
+        if own != name || name == DEFAULT {
+            let known = found
+                .entry(name.to_owned())
+                .or_insert_with(|| own.to_owned());
+            // TypeScript lets a type and a value share one export. Then it has no one name.
+            if known != own {
+                name.clone_into(known);
+            }
+        }
+    }
+    found
+}
+
+/// The names that the code around `import()` or `require()` takes from the module, if they
+/// are all in sight. Only `await` gives the module of a `promise`.
+fn taken<'a>(
+    around: impl Iterator<Item = AstKind<'a>>,
+    mut promise: bool,
+) -> Option<BTreeSet<String>> {
+    for outer in around {
+        match outer {
+            AstKind::ParenthesizedExpression(_) => {}
+            AstKind::AwaitExpression(_) if promise => promise = false,
+            _ if promise => return None,
+            AstKind::StaticMemberExpression(member) => {
+                return Some(BTreeSet::from([member.property.name.as_str().to_owned()]));
+            }
+            AstKind::VariableDeclarator(variable) => {
+                let BindingPattern::ObjectPattern(object) = &variable.id else {
+                    return None;
+                };
+                let keys = object.properties.iter().map(|property| {
+                    let name = property.key.static_name()?;
+                    name.as_str().map(str::to_owned)
+                });
+                return keys
+                    .collect::<Option<_>>()
+                    .filter(|_| object.rest.is_none());
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The name `A` of `import("x").A.B`.
+fn qualifier(ty: &TSImportType<'_>) -> Option<BTreeSet<String>> {
+    let mut part = ty.qualifier.as_ref()?;
+    while let TSImportTypeQualifier::QualifiedName(name) = part {
+        part = &name.left;
+    }
+    match part {
+        TSImportTypeQualifier::Identifier(name) => {
+            Some(BTreeSet::from([name.name.as_str().to_owned()]))
+        }
+        TSImportTypeQualifier::QualifiedName(_) => None,
+    }
 }
 
 /// A string with a lone surrogate has no text, so nothing can be looked up.
@@ -292,6 +411,7 @@ pub(super) fn snapshot(tree: &Tree) -> Option<Snapshot> {
 
 struct Index<'t> {
     tree: &'t Tree,
+    facts: &'t BTreeMap<&'t RepoPath, &'t Facts>,
     scripts: Option<(&'t Snapshot, Resolver<'t>)>,
     projects: Projects<'t>,
 }
@@ -398,6 +518,17 @@ impl Index<'_> {
         })
     }
 
+    /// An export as its file calls it. A file without a default export gives all of
+    /// itself under that name, as in CommonJS.
+    fn called(&self, path: &RepoPath, name: &str) -> String {
+        let own = match self.facts.get(path) {
+            Some(Facts::Script(exports)) => exports.get(name).map(String::as_str),
+            _ => None,
+        };
+        own.unwrap_or(if name == DEFAULT { ALL } else { name })
+            .to_owned()
+    }
+
     fn settle(&self, importer: &RepoPath, spec: &str) -> Resolved {
         let unknown = |reason| Resolved {
             unknown: vec![reason],
@@ -467,7 +598,14 @@ impl Lookup for Index<'_> {
                 unknown: vec![Reason::DynamicImport],
                 ..Resolved::default()
             },
-            Module::Literal(spec) => self.settle(importer, spec),
+            Module::Literal(spec) => {
+                let mut found = self.settle(importer, spec);
+                for path in &found.targets {
+                    let names = import.names.iter().map(|name| self.called(path, name));
+                    found.names.insert(path.clone(), names.collect());
+                }
+                found
+            }
         }
     }
 }
@@ -574,7 +712,7 @@ mod tests {
             assert!(!accepted(&nested(shape, n + 1)), "{shape:?}");
             // The shape itself is valid, so the reader goes through the whole tree.
             let few = on_stack(STACK_SIZE / 2, || read(&nested(shape, 1), ty()));
-            assert_eq!(few.map(|found| found.len()), Ok(1), "{shape:?}");
+            assert_eq!(few.map(|found| found.imports.len()), Ok(1), "{shape:?}");
             // `[a=` has no valid deeper form here; a refusal by the parser is fine too.
             let text = nested(shape, n);
             let _ = on_stack(STACK_SIZE / 2, || read(&text, ty()));

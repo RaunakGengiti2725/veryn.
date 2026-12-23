@@ -6,11 +6,11 @@ use std::{collections::BTreeMap, ops::Range};
 use tree_sitter::Node;
 use veryn_core::{evidence::UnknownCause, id::RepoPath};
 
-struct Declaration {
-    name: String,
-    kind: &'static str,
-    line: u32,
-    span: Range<usize>,
+pub(crate) struct Declaration {
+    pub(crate) name: String,
+    pub(crate) kind: &'static str,
+    pub(crate) line: u32,
+    pub(crate) span: Range<usize>,
 }
 
 type File<'a> = Option<(&'a RepoPath, &'a str)>;
@@ -53,7 +53,16 @@ pub(super) fn compare(
     Ok((changes(&sides, texts), state))
 }
 
+/// The line of the last character of a declaration. The span of some grammars also holds
+/// the blank lines behind it. `breaks` are the places of all line breaks.
+fn end_line(text: &str, breaks: &[usize], span: &Range<usize>) -> u32 {
+    let end = span.start + text[span.clone()].trim_end().len();
+    count(breaks.partition_point(|&b| b < end) + 1)
+}
+
 fn changes(sides: &[Vec<Declaration>; 2], texts: [&str; 2]) -> Vec<Symbol> {
+    let breaks = texts.map(|text| text.match_indices('\n').map(|(i, _)| i).collect::<Vec<_>>());
+    let end = |s: usize, d: &Declaration| end_line(texts[s], &breaks[s], &d.span);
     let mut groups = BTreeMap::<(&str, &str), [Vec<&Declaration>; 2]>::new();
     for (s, side) in sides.iter().enumerate() {
         for symbol in side {
@@ -71,12 +80,14 @@ fn changes(sides: &[Vec<Declaration>; 2], texts: [&str; 2]) -> Vec<Symbol> {
         for i in 0..old.len().max(new.len()) {
             let (a, b) = (old.get(i), new.get(i));
             symbols.push(Symbol {
+                base_end_line: a.map(|d| end(0, d)),
                 base_line: a.map(|s| s.line),
                 change: match (a, b) {
                     (Some(_), Some(_)) => Change::Modified,
                     (Some(_), None) => Change::Deleted,
                     _ => Change::Added,
                 },
+                head_end_line: b.map(|d| end(1, d)),
                 head_line: b.map(|s| s.line),
                 kind,
                 name: name.to_owned(),
@@ -94,7 +105,7 @@ fn changes(sides: &[Vec<Declaration>; 2], texts: [&str; 2]) -> Vec<Symbol> {
 
 /// Functions come from the shared index. It lists nothing else, so types and the
 /// top-level values of scripts are added here from their declaration nodes.
-fn declarations(
+pub(crate) fn declarations(
     grammar: Grammar,
     index: &SyntaxIndex,
     root: Node<'_>,
