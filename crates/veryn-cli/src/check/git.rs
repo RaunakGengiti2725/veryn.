@@ -518,7 +518,24 @@ fn index(root: &Path) -> Result<Listing> {
 }
 
 fn local(root: &Path) -> Result<(Listing, Files)> {
-    let index = index(root)?;
+    // One question. Between two of them a `git add` or a `git rm --cached` could
+    // move a new file from one answer to the other, and then neither names it.
+    let rows = read(
+        root,
+        &[
+            "ls-files",
+            "-v",
+            "--stage",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    // Only an untracked file has this tag, and its name can hold a tab.
+    let (others, tracked): (Vec<_>, Vec<_>) = rows
+        .split(|&b| b == 0)
+        .partition(|row| row.starts_with(b"? "));
+    let index = listing(&tracked.join(&0), true)?;
     // With symlink support disabled, Git writes the target into a regular
     // file. Only the tracked link mode permits interpreting bytes this way.
     let placeholders = index.values().any(|obj| obj.mode == "120000")
@@ -532,11 +549,7 @@ fn local(root: &Path) -> Result<(Listing, Files)> {
                 "core.symlinks",
             ],
         )? == b"false\n";
-    let others = read(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let names = others
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .map(path);
+    let names = others.into_iter().map(|row| path(&row[2..]));
     let paths = index
         .keys()
         .cloned()
