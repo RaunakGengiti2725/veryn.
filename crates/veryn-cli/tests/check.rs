@@ -582,8 +582,15 @@ fn a_changed_package_initializer_reports_its_importers_as_incomplete() {
             "{row}"
         );
         let none = incomplete && edges == 0;
-        // With an edge, the unchanged importer has a card of its own that says it.
-        assert_eq!(page.contains("No importers found"), !none, "{row}");
+        // With an edge, the unchanged importer has a card of its own. Python can load a
+        // package on the way to another file, so that card gives no count.
+        let exact = !incomplete && edges == 0;
+        assert_eq!(page.contains("No importers found"), exact, "{row}");
+        assert_eq!(
+            page.contains("<p>Importers not determined</p>"),
+            !exact,
+            "{row}"
+        );
         assert_eq!(
             page.contains("importers not determined"),
             incomplete,
@@ -1072,5 +1079,7 @@ fn invalid_budget_has_a_usage_dossier() {
     }
 }
 
+#[path = "check/base.rs"]
+mod base;
 #[path = "check/simple.rs"]
 mod simple;

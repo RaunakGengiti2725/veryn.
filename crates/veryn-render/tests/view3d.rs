@@ -1697,3 +1697,18 @@ fn map_csp_hashes_match_inline_bytes() {
         assert!(page.contains(&format!("{directive}-src 'sha256-{}'", hash(body))));
     }
 }
+
+#[test]
+fn simple_map_csp_hash_matches_its_own_script() {
+    let report = br#"{"schema":"veryn.dossier/0","graph":{"nodes":[],"edges":[]}}"#;
+    let page = veryn_render::map::simple(report).unwrap();
+    let script = page
+        .split_once("<script>")
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    assert_eq!(script, include_str!("../src/map/graph/simple.js"));
+    assert!(page.contains(&format!("script-src 'sha256-{}'", hash(script))));
+}

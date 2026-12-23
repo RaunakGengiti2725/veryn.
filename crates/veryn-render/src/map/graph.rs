@@ -44,10 +44,10 @@ fn number(v: &Value) -> String {
 
 // A past edge alone cannot establish that the importer still refers to the
 // deleted file. Require an unresolved import at the same unchanged location.
-fn deleted_dependencies(graph: &Value) -> BTreeSet<&str> {
+fn deleted_dependencies(graph: &Value, plain: bool) -> BTreeSet<&str> {
     let deleted: BTreeSet<_> = array(&graph["nodes"])
         .iter()
-        .filter(|n| n["change"] == "deleted")
+        .filter(|n| n["change"] == "deleted" || (plain && n["change"] == "renamed"))
         .filter_map(|n| n["id"].as_str())
         .collect();
     let unresolved: BTreeSet<_> = array(&graph["unknown"])
@@ -57,7 +57,7 @@ fn deleted_dependencies(graph: &Value) -> BTreeSet<&str> {
         .collect();
     array(&graph["edges"])
         .iter()
-        .filter(|edge| edge["kind"] == "import" && edge["side"] == "base")
+        .filter(|edge| (plain || edge["kind"] == "import") && edge["side"] == "base")
         .filter_map(|edge| {
             let from = edge["from"].as_str()?;
             let line = edge["line"].as_u64()?;
@@ -146,7 +146,14 @@ fn importer_summary(node: &Value, counts: &Value, n: usize) -> String {
             None => gaps.push(format!("{many} not recorded")),
         }
     }
-    let read = node["importers_state"] == "read";
+    // The graph stops at two hops. It also omits paths through Python
+    // packages and Rust modules beyond the first hop.
+    let covered = node["hop"] == 0
+        || (node["hop"] == 1
+            && node["language"]
+                .as_str()
+                .is_some_and(|lang| !matches!(lang, "python" | "rust")));
+    let read = covered && node["importers_state"] == "read";
     let package = node["same_package"].as_u64();
     let mut label = if n == 0 {
         if read
@@ -728,7 +735,7 @@ fn columns(
                 out.push_str(match lane {
                     0 if plain => "<p>No dependent files listed</p>",
                     0 => "<p>See Blast Radius and Coverage for the limits of this scan.</p>",
-                    1 if plain => "<p>No changed files listed here</p>",
+                    1 if plain => "<p>No file cards available</p>",
                     1 => "<p>No changes recorded</p>",
                     _ => "<p>Not checked</p>",
                 });
@@ -782,7 +789,7 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
     let mut lanes: [Vec<Card<'_>>; 3] = Default::default();
     let mut ids = BTreeSet::new();
     let mut files = BTreeMap::new();
-    let deleted = deleted_dependencies(graph);
+    let deleted = deleted_dependencies(graph, plain);
     let gaps: BTreeSet<_> = array(&graph["unknown"])
         .iter()
         .filter_map(|v| v["path"].as_str())
@@ -799,8 +806,12 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
         let (lane, mut c) = file_card(i, n, gaps.contains(path))?;
         if lane == 0 && n["change"] == "none" && deleted.contains(id) {
             c.tone = Amber;
-            c.label = format!("{} · imports a deleted file", c.label);
-            c.reason="This unchanged file imported a file that was deleted. The import at that line is now unresolved.".into();
+            if plain {
+                c.reason = "This unchanged file still imports a deleted or moved file. The import at that line is now unresolved.".into();
+            } else {
+                c.label = format!("{} · imports a deleted file", c.label);
+                c.reason="This unchanged file imported a file that was deleted. The import at that line is now unresolved.".into();
+            }
         }
         lanes[lane].push(c);
     }
@@ -861,7 +872,7 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
     let counts = &graph["counts"];
     let incomplete = plain && simple::partial(doc);
     let mut out = if plain {
-        simple::opening(doc, &mut lanes, &evidence, incomplete)
+        simple::opening(doc, &mut lanes, &evidence, incomplete, &deleted)
     } else {
         let mut out = start("Change review");
         dossier::controls(&mut out, true);
@@ -995,5 +1006,9 @@ fn render_map(doc: &Value, plain: bool) -> Result<String, String> {
         }
         out.push_str("</article></template>");
     }
-    Ok(finish(out))
+    Ok(if plain {
+        simple::finish(out)
+    } else {
+        finish(out)
+    })
 }
