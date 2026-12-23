@@ -163,7 +163,7 @@ fn incomplete(reason: &str) -> Value {
     doc["base"] = json!({"label":"not checked","commit":null});
     doc["head"] = doc["base"].clone();
     doc["guard"] = json!([]);
-    report::finish(doc, graph, 0)
+    report::finish(doc, graph, 0, true)
 }
 
 enum Progress {
@@ -268,7 +268,12 @@ impl Evidence {
                         .collect(),
                 )
             });
-            let mut doc = report::finish(result, graph, skipped);
+            // Only Git sees a new file mode, so an answer that is missing may hide a change.
+            // Nobody asks Git about two folders.
+            let git = pair.changes.as_ref();
+            let changed = graph["counts"]["files_changed"] != 0
+                || git.map_or(!pair.folders, |files| !files.is_empty());
+            let mut doc = report::finish(result, graph, skipped, changed);
             if pair.folders {
                 doc["receipt"] = json!(format!(
                     "no git, comparing folders · {}",
@@ -633,6 +638,94 @@ fn lost_check_keeps_its_location_and_exit_when_rpc_times_out() {
             .unwrap()
             .contains("Time limit during rpc")
     );
+}
+
+#[cfg(test)]
+const KEPT: &str = "The write in \"src/workspace.ts\" had no established check before this change either. veryn cannot say if the change removed one.";
+
+/// The report of a comparison that ends before the stage `cut`.
+#[cfg(test)]
+fn until(pair: git::Pair, cut: Option<&str>) -> Value {
+    let work = Temp::new().unwrap();
+    let (tx, rx) = mpsc::channel();
+    scan(&work.0, pair, &tx, None).unwrap();
+    drop(tx);
+    let mut evidence = Evidence::default();
+    for item in rx {
+        if matches!(item, Progress::Stage(name) if Some(name) == cut) {
+            break;
+        }
+        evidence.record(item);
+    }
+    evidence.finish("head", cut)
+}
+
+#[test]
+fn an_old_finding_is_open_if_a_file_differs_or_may_differ() {
+    let before = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts/label_exit_twin");
+    let mode = || std::collections::BTreeMap::from([("src/db.ts".into(), "M".to_owned())]);
+    for (name, folders, git, edited, code) in [
+        ("two equal folders", true, None, false, 0),
+        ("two folders with one edit", true, None, true, 4),
+        (
+            "Git lists nothing",
+            false,
+            Some(Default::default()),
+            false,
+            0,
+        ),
+        (
+            "Git lists nothing, a new file",
+            false,
+            Some(Default::default()),
+            true,
+            4,
+        ),
+        ("Git lists a new mode", false, Some(mode()), false, 4),
+        ("Git has no answer", false, None, false, 4),
+    ] {
+        let mut pair = git::directories(&before, &before).unwrap();
+        pair.folders = folders;
+        pair.changes = git;
+        if edited {
+            let text: Arc<[u8]> = Arc::from(&b"export const n = 1;\n"[..]);
+            pair.head
+                .insert("src/new.ts".into(), git::File::Bytes(text));
+        }
+        let doc = until(pair, None);
+        assert_eq!(
+            doc["diff"]["entries"][0]["head"]["state"],
+            "StaticCandidate"
+        );
+        assert_eq!(exit_code(&doc), code, "{name}: {doc}");
+        assert_eq!(doc["clean"], code == 0, "{name}");
+        assert_eq!(doc.get("not_judged").is_some(), code == 4, "{name}");
+        assert_eq!(
+            report::summary(&doc, true).contains(KEPT),
+            code == 4,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_cut_after_the_comparison_keeps_the_open_question() {
+    let before = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts/label_exit_twin");
+    for (stage, compared) in [("diff", false), ("http", true), ("rpc", true)] {
+        let mut pair = git::directories(&before, &before).unwrap();
+        pair.head
+            .insert("src/new.ts".into(), git::File::Bytes(Arc::from([])));
+        let doc = until(pair, Some(stage));
+        assert_eq!(exit_code(&doc), 4);
+        assert_eq!(doc.get("not_judged").is_some(), compared, "{stage}");
+        let line = report::summary(&doc, true);
+        assert!(
+            line.contains(&format!("Time limit during {stage}.")),
+            "{line}"
+        );
+        assert_eq!(line.contains(KEPT), compared, "{line}");
+        assert!(!line.contains("No regression") && line.lines().count() == 1);
+    }
 }
 
 #[test]

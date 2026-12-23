@@ -319,6 +319,35 @@ pub(super) fn unflagged(doc: &Value) -> impl Iterator<Item = &Value> {
         .filter(|entry| entry["attention"] == false && finding(&entry["head"]))
 }
 
+/// Whether the comparison leaves a write open that already looked missing.
+pub(super) fn undecided(doc: &Value) -> bool {
+    !rows(&doc["not_judged"]).is_empty()
+}
+
+/// Agents get the file alone. A line number would give them a new text after nearly every
+/// edit, and then the hook repeats its notice.
+fn undecided_sentence(doc: &Value, agent: bool) -> Option<String> {
+    let writes = rows(&doc["not_judged"]);
+    let at = text(&writes.first()?["at"]);
+    let (word, at) = if agent { ("in", file(at)) } else { ("at", at) };
+    let at = display_path(at);
+    let (named, short) = match writes.len() {
+        1 => (format!("The write {word}{at}"), "1 write".to_owned()),
+        n => (
+            format!("{n} writes, the first {word}{at},"),
+            format!("{n} writes"),
+        ),
+    };
+    let subject = if at.is_empty() || (agent && named.len() > 120) {
+        short
+    } else {
+        named
+    };
+    Some(format!(
+        "{subject} had no established check before this change either. veryn cannot say if the change removed one."
+    ))
+}
+
 pub(super) fn empty_reason(doc: &Value, include_findings: bool) -> Option<String> {
     if doc["empty_comparison"] != true {
         return None;
@@ -365,10 +394,12 @@ pub(super) fn brief(doc: &Value) -> String {
     {
         return format!("Incomplete check. {reason}");
     }
+    let undecided =
+        undecided_sentence(doc, true).map_or_else(String::new, |sentence| format!(" {sentence}"));
     let suffix = match doc["timeout_stage"].as_str() {
         Some(stage) if issues.is_empty() => {
             return format!(
-                "Incomplete check. Time limit during {stage}. See --json for completed checks. Do not edit automatically."
+                "Incomplete check. Time limit during {stage}. See --json for completed checks. Do not edit automatically.{undecided}"
             );
         }
         Some(stage) => format!(" Time limit during {stage}."),
@@ -399,7 +430,12 @@ pub(super) fn brief(doc: &Value) -> String {
         .map(|(word, _)| word)
         .collect::<Vec<_>>()
         .join(" / ");
-    if answer.len() + words.len() + suffix.len() <= if issues.is_empty() { 345 } else { 220 } {
+    let limit = if issues.is_empty() { 345 } else { 220 };
+    let fits = answer.len() + undecided.len() + words.len() + suffix.len() <= limit;
+    if issues.is_empty() {
+        answer.push_str(&undecided);
+    }
+    if fits {
         answer.push(' ');
         answer.push_str(&words);
     }
@@ -421,6 +457,10 @@ pub(super) fn brief(doc: &Value) -> String {
             break;
         }
         answer.push_str(&item);
+    }
+    // This sentence comes on top of the limit, so it cannot push out an issue.
+    if !issues.is_empty() {
+        answer.push_str(&undecided);
     }
     answer.push_str(&suffix);
     answer
@@ -461,7 +501,8 @@ fn skipped_importers(guard: &Value, skipped: &Value) -> bool {
     skipped.as_u64() != Some(paths.len() as u64)
 }
 
-pub(super) fn finish(mut doc: Value, graph: Value, skipped: u64) -> Value {
+/// `changed` says whether any file differs between the two versions, or may differ.
+pub(super) fn finish(mut doc: Value, graph: Value, skipped: u64, changed: bool) -> Value {
     let counts = &graph["counts"];
     let scanned = count(&counts["files_scanned"]);
     let direct = count(&counts["callers_hop1"]);
@@ -487,8 +528,16 @@ pub(super) fn finish(mut doc: Value, graph: Value, skipped: u64) -> Value {
     ]
     .iter()
     .all(|k| counts[*k].is_u64());
+    // A lost check shows only where one was confirmed before. A write that already looked
+    // missing keeps its state whatever happens to it, and its check can stand in any file.
+    let mut not_judged = Vec::new();
+    if changed && doc["empty_comparison"] != true {
+        let row = |entry: &Value| json!({"id":entry["id"],"at":entry["head"]["at"]});
+        not_judged.extend(unflagged(&doc).map(row));
+    }
     let diff = &doc["diff"];
     let clean = doc["empty_comparison"] != true
+        && not_judged.is_empty()
         && has_counts
         && !unavailable
         && graph["nodes"].is_array()
@@ -540,6 +589,9 @@ pub(super) fn finish(mut doc: Value, graph: Value, skipped: u64) -> Value {
     doc["skipped"] = json!(skipped);
     doc["unknown"] = json!(unknown);
     doc["clean"] = json!(clean);
+    if !not_judged.is_empty() {
+        doc["not_judged"] = json!(not_judged);
+    }
     for (word, reason) in super::inputs::labels(&doc) {
         receipt.push_str(" · ");
         receipt.push_str(&word);
@@ -592,6 +644,10 @@ pub(super) fn summary(doc: &Value, agent: bool) -> String {
             text(&issue["hint"])
         ));
     }
+    if let Some(sentence) = undecided_sentence(doc, false) {
+        out.push_str(&sentence);
+        out.push('\n');
+    }
     let rollout = match text(&doc["rollout_status"]) {
         "checked" => "checked",
         "not_needed" => "no endpoint change",
@@ -607,6 +663,11 @@ pub(super) fn summary(doc: &Value, agent: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file differs in all these tests, unless one says otherwise.
+    fn finish(doc: Value, graph: Value, skipped: u64) -> Value {
+        super::finish(doc, graph, skipped, true)
+    }
 
     fn clean() -> (Value, Value) {
         let side = json!({"policy_present":true,"complete":true});
@@ -641,6 +702,152 @@ mod tests {
         );
         result["issues"] = json!([{"kind":"lost","at":"a.ts:1","hint":"Check the write."}]);
         assert!(brief(&result).contains("Check the write."));
+    }
+
+    /// A write that looked missing on both sides.
+    fn kept(id: &str, at: &str) -> Value {
+        let side = json!({"state":"StaticCandidate","at":at});
+        json!({"id":id,"class":"unchanged","attention":false,"base":side,"head":side})
+    }
+
+    const KEPT: &str = "had no established check before this change either. veryn cannot say if the change removed one.";
+
+    #[test]
+    fn an_old_finding_stays_open_as_soon_as_a_file_differs() {
+        let (doc, graph) = clean();
+        for changed in [false, true] {
+            let sound = super::finish(doc.clone(), graph.clone(), 0, changed);
+            assert_eq!(sound["clean"], true);
+            assert!(sound.get("not_judged").is_none());
+            // A finding can get another text without attention. That is no comparison either.
+            for class in ["unchanged", "changed"] {
+                let mut doc = doc.clone();
+                doc["diff"]["entries"] = json!([kept("b3:1", "src/a.ts:5:9")]);
+                doc["diff"]["entries"][0]["class"] = json!(class);
+                let result = super::finish(doc, graph.clone(), 0, changed);
+                assert_eq!(result["clean"], !changed);
+                let agent = summary(&result, true);
+                let full = summary(&result, false);
+                assert_eq!(full.contains("No regression found"), !changed, "{full}");
+                if !changed {
+                    assert!(result.get("not_judged").is_none() && agent.is_empty());
+                    assert!(!full.contains(KEPT), "{full}");
+                    continue;
+                }
+                let writes = json!([{"id":"b3:1","at":"src/a.ts:5:9"}]);
+                assert_eq!(result["not_judged"], writes);
+                let start = "Incomplete, not an error or a pass. Do not edit automatically.";
+                assert!(agent.starts_with(start) && agent.len() <= 350, "{agent}");
+                let line = format!(" The write in \"src/a.ts\" {KEPT}");
+                assert!(agent.contains(&line), "{agent}");
+                let line = format!("\nThe write at \"src/a.ts:5:9\" {KEPT}\n");
+                assert!(full.contains(&line), "{full}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_old_findings_without_attention_are_listed() {
+        let (mut doc, graph) = clean();
+        for (attention, state, listed) in [
+            (false, "StaticCandidate", true),
+            (false, "ReproducedViolation", true),
+            (false, "ReproducedRegression", true),
+            (false, "EstablishedUnderModel", false),
+            (false, "Unknown", false),
+            (true, "StaticCandidate", false),
+        ] {
+            let mut entry = kept("b3:1", "src/a.ts:5:9");
+            entry["attention"] = json!(attention);
+            entry["head"]["state"] = json!(state);
+            doc["diff"]["entries"] = json!([entry]);
+            let result = finish(doc.clone(), graph.clone(), 0);
+            assert_eq!(result.get("not_judged").is_some(), listed, "{state}");
+        }
+        // With nothing to compare, its own sentence stands alone.
+        doc["diff"]["entries"] = json!([kept("b3:1", "src/a.ts:5:9")]);
+        doc["empty_comparison"] = json!(true);
+        let result = finish(doc, graph, 0);
+        assert!(result.get("not_judged").is_none());
+        for agent in [true, false] {
+            assert!(!summary(&result, agent).contains("cannot say if the change"));
+        }
+    }
+
+    #[test]
+    fn agents_read_the_same_line_wherever_the_write_moves_in_its_file() {
+        let (mut doc, graph) = clean();
+        let mut show = |places: &[&str]| {
+            let entry = |(i, at): (usize, &&str)| kept(&format!("b3:{i}"), at);
+            doc["diff"]["entries"] = places.iter().enumerate().map(entry).collect();
+            let result = finish(doc.clone(), graph.clone(), 0);
+            [true, false].map(|agent| summary(&result, agent))
+        };
+        for (before, after, file) in [
+            ("src/a.ts:5:9", "src/a.ts:16:3", "src/a.ts"),
+            ("src/b:7:1.ts:5:9", "src/b:7:1.ts:6:9", "src/b:7:1.ts"),
+        ] {
+            let ([agent, full], [agent_after, full_after]) = (show(&[before]), show(&[after]));
+            assert_eq!(agent, agent_after);
+            let line = format!(" The write in \"{file}\" {KEPT}");
+            assert!(agent.contains(&line), "{agent}");
+            assert!(full.contains(before) && full_after.contains(after));
+        }
+        let [agent, full] = show(&["src/a.ts:5:9", "src/b.ts:7:1", "src/c.ts:2:2"]);
+        let line = format!(" 3 writes, the first in \"src/a.ts\", {KEPT}");
+        assert!(agent.contains(&line), "{agent}");
+        let line = format!("\n3 writes, the first at \"src/a.ts:5:9\", {KEPT}\n");
+        assert!(full.contains(&line), "{full}");
+    }
+
+    #[test]
+    fn the_sentence_and_the_first_issue_never_push_each_other_out() {
+        let (mut doc, graph) = clean();
+        let far = format!("packages/{}/a.ts", "x".repeat(60));
+        doc["diff"]["entries"] = json!([
+            kept("b3:1", &format!("{far}:5:9")),
+            kept("b3:2", &format!("{far}:8:9")),
+        ]);
+        let place = format!("2 writes, the first in \"{far}\", {KEPT}");
+        assert!(summary(&finish(doc.clone(), graph.clone(), 0), true).contains(&place));
+        let at = format!("packages/{}/b.ts:7:3", "y".repeat(120));
+        let lost =
+            json!({"kind":"lost","at":at,"hint":"Restore the permission check before the write."});
+        for more in [0, 20] {
+            let mut doc = doc.clone();
+            doc["issues"] = json!(vec![lost.clone(); 1 + more]);
+            let mut result = finish(doc, graph.clone(), 0);
+            for stage in [Value::Null, json!("rpc")] {
+                result["timeout_stage"] = stage;
+                let line = brief(&result);
+                assert!(line.contains(&format!("lost \"{at}\" Restore")), "{line}");
+                assert!(line.contains(&place), "{line}");
+                assert_eq!(
+                    line.contains("20 omitted. See --json."),
+                    more == 20,
+                    "{line}"
+                );
+                assert!(line.len() <= 570 && line.lines().count() == 1, "{line}");
+            }
+            assert!(brief(&result).ends_with("removed one. Time limit during rpc."));
+        }
+        let mut result = finish(doc.clone(), graph.clone(), 0);
+        result["timeout_stage"] = json!("rpc");
+        let line = brief(&result);
+        assert!(
+            line.starts_with("Incomplete check. Time limit during rpc.") && line.contains(&place)
+        );
+        // The line for agents leaves out a name that is too long, the other forms keep it.
+        let long = format!("{}.ts:5:9", "z".repeat(400));
+        for (n, subject) in [(1, "1 write"), (2, "2 writes")] {
+            let entries: Vec<_> = (0..n).map(|i| kept(&format!("b3:{i}"), &long)).collect();
+            doc["diff"]["entries"] = json!(entries);
+            let result = finish(doc.clone(), graph.clone(), 0);
+            let line = summary(&result, true);
+            assert!(line.contains(&format!(" {subject} {KEPT}")), "{line}");
+            assert!(!line.contains("zzz") && line.len() <= 350, "{line}");
+            assert!(summary(&result, false).contains(&long));
+        }
     }
 
     #[test]

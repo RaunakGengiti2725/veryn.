@@ -1,6 +1,7 @@
 //! Which commit does a short command compare with? In every repository here a commit of the
-//! branch removes a permission check, so a comparison with HEAD cannot see the loss. A file
-//! that only a checkout changed must not cause that comparison, and a real edit must stay one.
+//! branch removes a permission check, so a comparison with HEAD cannot see the loss: it ends
+//! with 4, because the finding stands in HEAD already. A file that only a checkout changed
+//! must not cause that comparison, and a real edit must stay one.
 //!
 //! A file that only looks changed is a `.ts` file: an image or a document would make the run
 //! incomplete and hide a silent exit 0. `git status` never runs before veryn, because it
@@ -204,6 +205,27 @@ impl Work {
 #[derive(Debug, PartialEq, Clone, Copy)]
 struct Seen<'a>(i32, &'a str, u64, usize);
 
+/// Stands for exit code 4 if nothing is open but a finding that the base has too. A row that
+/// wants a plain 4 needs another reason, or it would pass beside such a finding in any case.
+const KEPT: i32 = 104;
+
+/// Whether everything was read and compared, so that only an old finding can be open.
+/// `not_needed` also says that every sender and receiver is certain.
+fn complete(doc: &Value) -> bool {
+    let diff = &doc["diff"];
+    ["skipped", "unknown", "ambiguous"]
+        .iter()
+        .all(|key| doc[*key] == 0)
+        && doc["importers_incomplete"] == false
+        && doc["rollout_status"] == "not_needed"
+        && diff["comparable"] == true
+        && diff["policy_changed"] == false
+        && diff["attention"] == 0
+        && [diff, &diff["base"], &diff["head"]]
+            .iter()
+            .all(|side| side["complete"] == true)
+}
+
 fn open(doc: &Value) -> Vec<&str> {
     let rows = doc["guard"].as_array().unwrap().iter();
     rows.filter(|row| row["reason"] == "not_compared" && row["side"] == "head")
@@ -242,8 +264,9 @@ fn check(rows: &[Row<'_>]) {
 fn look(name: &str, work: &Work, want: Seen<'_>) -> Option<String> {
     let (code, doc) = work.json(&["--json"]);
     let open = open(&doc);
+    let kept = code == Some(4) && doc["not_judged"].is_array() && complete(&doc);
     let seen = Seen(
-        code.unwrap_or(-1),
+        if kept { KEPT } else { code.unwrap_or(-1) },
         doc["base"]["label"].as_str().unwrap_or("no base"),
         doc["graph"]["counts"]["files_changed"]
             .as_u64()
@@ -533,7 +556,7 @@ fn an_object_that_git_would_store_in_another_way_is_no_edit() {
                 );
                 w
             },
-            Seen(0, "HEAD", 1, 0),
+            Seen(KEPT, "HEAD", 1, 0),
         ),
         (
             "an old id in the object",
@@ -1284,7 +1307,7 @@ fn files_outside_a_sparse_checkout_keep_their_recorded_content() {
                 w.git(&["update-index", "--skip-worktree", "docs/a.ts"]);
                 w
             },
-            Seen(0, "HEAD", 1, 0),
+            Seen(KEPT, "HEAD", 1, 0),
         ),
         (
             "removed without the flag",
@@ -1294,7 +1317,7 @@ fn files_outside_a_sparse_checkout_keep_their_recorded_content() {
                 fs::remove_file(w.at("docs/a.ts")).unwrap();
                 w
             },
-            Seen(0, "HEAD", 1, 0),
+            Seen(KEPT, "HEAD", 1, 0),
         ),
         (
             "an edited file that has the flag",
@@ -1304,7 +1327,7 @@ fn files_outside_a_sparse_checkout_keep_their_recorded_content() {
                 w.write("docs/a.ts", OTHER);
                 w
             },
-            Seen(0, "HEAD", 1, 0),
+            Seen(KEPT, "HEAD", 1, 0),
         ),
         (
             // No attribute file on disk: only the index knows why the bytes differ.
@@ -1409,7 +1432,7 @@ fn every_file_name_gets_its_own_answer() {
 
 #[test]
 fn a_real_edit_keeps_the_last_commit_as_the_base() {
-    let edited = Seen(0, "HEAD", 1, 0);
+    let edited = Seen(KEPT, "HEAD", 1, 0);
     let docs = |rule: &'static str, text: &'static str| {
         let w = Work::branch(|w| {
             w.write(".gitattributes", rule);
@@ -2197,3 +2220,5 @@ fn a_repository_that_cannot_be_read_is_not_compared_as_a_folder() {
 
 #[path = "empty.rs"]
 mod empty;
+#[path = "kept.rs"]
+mod kept;

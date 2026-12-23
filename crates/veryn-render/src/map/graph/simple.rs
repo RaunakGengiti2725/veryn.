@@ -241,6 +241,7 @@ fn check_incomplete(doc: &Value) -> bool {
     let diff = &doc["diff"];
     let has_issue = !array(&doc["issues"]).is_empty();
     (!has_issue && doc["clean"] != true)
+        || !array(&doc["not_judged"]).is_empty()
         || diff["complete"] != true
         || diff["base"]["complete"] != true
         || diff["head"]["complete"] != true
@@ -345,6 +346,7 @@ fn warnings(out: &mut String, doc: &Value) {
         .map(|i| (i["kind"].as_str(), i["at"].as_str().unwrap_or("")))
         .collect();
     let empty = doc["empty_comparison"] == true;
+    let open = !array(&doc["not_judged"]).is_empty();
     for previous in [true, false] {
         let mut missing = entries.iter().filter(|row| {
             row["attention"] == false
@@ -360,7 +362,12 @@ fn warnings(out: &mut String, doc: &Value) {
                 (false, 1) => "permission check looks missing, veryn cannot say since when",
                 (false, _) => "permission checks look missing, veryn cannot say since when",
             };
-            warning(out, &format!("{n} {label}"), location(first), 0);
+            let note = if previous && open {
+                ", veryn cannot say if the change made it worse"
+            } else {
+                ""
+            };
+            warning(out, &format!("{n} {label}{note}"), location(first), 0);
         }
     }
     if let Some(n) = doc["already_unmatched"].as_u64().filter(|n| *n > 0) {

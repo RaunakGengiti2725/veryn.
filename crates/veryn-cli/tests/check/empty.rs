@@ -28,6 +28,7 @@ fn text(w: &Work, args: &[&str], code: i32) -> String {
 }
 
 const FINDING: &str = "Nothing to compare, the last commit was not checked. 1 permission check looks missing, veryn cannot say since when. Run veryn check HEAD~1.";
+const KEPT: &str = " The write in \"src/workspace.ts\" had no established check before this change either. veryn cannot say if the change removed one.";
 const SHALLOW: &str = "Nothing to compare, the last commit was not checked, there is no earlier commit here. 1 permission check looks missing, veryn cannot say since when.";
 
 fn short(w: &Work, parent: bool, reason: &str) -> String {
@@ -230,23 +231,27 @@ fn no_policy() {
 
 #[test]
 fn local_changes_are_not_empty() {
-    let w = removed();
-    let original = fs::read(w.at("a.ts")).unwrap();
-    w.write("a.ts", "export const n = 1;\n");
-    let changed = || {
-        let (code, doc) = w.json(&["--json"]);
-        assert_eq!(code, Some(0), "{doc}");
-        assert!(doc.get("empty_comparison").is_none());
-        assert!(text(&w, &[], 0).starts_with("veryn. 1 file changed"));
-        assert_eq!(text(&w, &["--agent"], 0), "");
-    };
-    changed();
-    w.write("a.ts", original);
-    fs::set_permissions(w.at("a.ts"), fs::Permissions::from_mode(0o755)).unwrap();
-    changed();
-    fs::set_permissions(w.at("a.ts"), fs::Permissions::from_mode(0o644)).unwrap();
-    w.write("untracked.ts", "export const n = 1;\n");
-    changed();
+    // Beside a finding that stood there before, such a change is a question and no pass.
+    for (w, code) in [(Work::new(|_| {}), 0), (removed(), 4)] {
+        let original = fs::read(w.at("a.ts")).unwrap();
+        w.write("a.ts", "export const n = 1;\n");
+        let changed = || {
+            let (exit, doc) = w.json(&["--json"]);
+            assert_eq!(exit, Some(code), "{doc}");
+            assert!(doc.get("empty_comparison").is_none());
+            assert!(text(&w, &[], code).starts_with("veryn. 1 file changed"));
+            let agent = text(&w, &["--agent"], code);
+            assert_eq!(agent.is_empty(), code == 0, "{agent}");
+            assert_eq!(agent.contains(KEPT), code == 4, "{agent}");
+        };
+        changed();
+        w.write("a.ts", original);
+        fs::set_permissions(w.at("a.ts"), fs::Permissions::from_mode(0o755)).unwrap();
+        changed();
+        fs::set_permissions(w.at("a.ts"), fs::Permissions::from_mode(0o644)).unwrap();
+        w.write("untracked.ts", "export const n = 1;\n");
+        changed();
+    }
 }
 
 #[test]
@@ -319,6 +324,7 @@ fn one_more_commit_does_not_hide_the_finding() {
     w.write("a.ts", "export const n = 1;\n");
     w.commit(&["a.ts"]);
     missing(&short(&w, true, FINDING));
-    assert_eq!(text(&w, &["check", "HEAD~1", "--for-agent"], 0), "");
+    let agent = text(&w, &["check", "HEAD~1", "--for-agent"], 4);
+    assert!(agent.contains(KEPT), "{agent}");
     assert_eq!(w.json(&["check", "HEAD~2", "--json"]).0, Some(3));
 }
