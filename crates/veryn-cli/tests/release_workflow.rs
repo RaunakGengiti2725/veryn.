@@ -323,54 +323,77 @@ fn first_map_checks_local_archives_on_native_runners() {
 fn linux_builds_check_the_glibc_floor_before_packaging() {
     let release = workflow();
     let build = release.split_once("\n  first-map:\n").unwrap().0;
-    let ci = read(".github/workflows/ci.yml");
-    let debian = ci.split_once("\n  first-map-arm64:\n").unwrap().1;
-    for (target, runner) in TARGETS.iter().zip(["ubuntu-24.04", "ubuntu-24.04-arm"]) {
+    let smoke = release.split_once("\n  smoke:\n").unwrap().1;
+    for (target, runner) in TARGETS.iter().zip(["ubuntu-22.04", "ubuntu-22.04-arm"]) {
         assert!(build.contains(&format!(
             "- target: {target}\n            runner: {runner}\n"
         )));
-        assert!(release.contains(&format!(
-            "- runner: {runner}\n            target: {target}\n"
+        let newer = runner.replace("22.04", "24.04");
+        assert!(smoke.contains(&format!(
+            "- runner: {newer}\n            target: {target}\n"
         )));
     }
-    assert!(build.contains("if: matrix.target == 'aarch64-unknown-linux-gnu'"));
     assert!(!release.contains("debian:12"));
-    assert!(debian.contains("runs-on: ubuntu-24.04-arm"));
-    assert!(debian.contains("TARGET: aarch64-unknown-linux-gnu"));
-    for job in [build, debian] {
-        assert!(!job.contains("continue-on-error"));
-        let mut rest = job;
-        for step in [
-            r#"sysroot=$(rustc +1.100.1 --print sysroot)"#,
-            r#"lld="$sysroot/lib/rustlib/$TARGET/bin/gcc-ld/ld.lld""#,
-            r#"test -x "$lld""#,
-            r#"echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV""#,
-            r#"echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=--ld-path=$lld" >> "$GITHUB_ENV""#,
-            r#"cargo +1.100.1 build --release --locked -p veryn-cli --bin veryn --target "$TARGET""#,
-        ] {
-            rest = rest
-                .split_once(step)
-                .unwrap_or_else(|| panic!("missing {step}"))
-                .1;
-        }
-    }
+    assert!(!build.contains("continue-on-error"));
+    assert!(!build.contains("--ld-path"));
+    assert!(!build.contains("tomllib"));
     let (before, _) = build
         .split_once("Package binary and compute SHA-256")
         .unwrap();
-    let (_, guard) = before
+    let (_, after_build) = before
+        .split_once(r#"cargo +1.100.1 build --release --locked -p veryn-cli --bin veryn --target "$TARGET""#)
+        .unwrap();
+    let (_, guard) = after_build
         .split_once("if: endsWith(matrix.target, '-unknown-linux-gnu')")
         .unwrap();
     assert!(guard.contains("set -euo pipefail"));
     assert!(guard.contains("LC_ALL=C readelf -VW \"target/$TARGET/release/veryn\" |\n            python3 -I tests/installer.py --check-glibc"));
-    assert!(debian.contains("docker run --rm --network none --read-only --platform linux/arm64"));
-    assert!(debian.contains("debian:12"));
-    assert!(debian.contains(r#"test "$(./veryn --version)" = "veryn $1""#));
-    assert!(debian.contains(r#"./veryn analyze "$2" --format json --pretty --threads 1"#));
-    assert!(debian.contains(r#"cmp "$fixture/expected.json" actual.json"#));
     for path in ["docs/install.md", "docs/npm.md", "docs/release-notes.md"] {
         assert!(
             read(path).contains("Linux requires glibc 2.34 or newer"),
             "{path}"
         );
+    }
+}
+
+#[test]
+fn both_linux_builds_start_quietly_on_debian() {
+    let ci = read(".github/workflows/ci.yml");
+    let debian = ci.split_once("\n  first-map-linux:\n").unwrap().1;
+    assert!(!debian.contains("continue-on-error"));
+    assert!(!debian.contains("tomllib"));
+    assert!(!debian.contains("--ld-path"));
+    for (arch, runner, target, platform) in [
+        ("ARM64", "ubuntu-22.04-arm", TARGETS[1], "linux/arm64"),
+        ("x86_64", "ubuntu-22.04", TARGETS[0], "linux/amd64"),
+    ] {
+        assert!(debian.contains(&format!(
+            "- name: Linux {arch} on Debian 12\n            runner: {runner}\n            target: {target}\n            platform: {platform}\n"
+        )));
+    }
+    let mut rest = debian;
+    for step in [
+        "name: ${{ matrix.name }}",
+        "runs-on: ${{ matrix.runner }}",
+        "TARGET: ${{ matrix.target }}",
+        "PLATFORM: ${{ matrix.platform }}",
+        r#"cargo +1.100.1 build --release --locked -p veryn-cli --bin veryn --target "$TARGET""#,
+        "set -euo pipefail",
+        r#"docker pull --platform "$PLATFORM" debian:12"#,
+        r#"docker run --rm --network none --read-only --platform "$PLATFORM""#,
+        r#"-w /work debian:12"#,
+        r#"actual=$(./veryn --version)"#,
+        r#"test "$actual" = "veryn $1""#,
+        r#"exec ./veryn analyze "$2" --format json --pretty --threads 1"#,
+        r#"> actual.json 2> actual.stderr || status=$?"#,
+        "cat actual.stderr >&2",
+        r#"test "$status" -eq 0"#,
+        "test ! -s actual.stderr",
+        r#"cmp "$fixture/expected.json" actual.json"#,
+    ] {
+        rest = rest
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing {step}"))
+            .1;
     }
 }
