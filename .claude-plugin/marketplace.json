@@ -1,0 +1,11 @@
+{
+  "name": "veryn",
+  "owner": { "name": "Raunak Gengiti" },
+  "plugins": [
+    {
+      "name": "veryn",
+      "source": "./",
+      "description": "Review changes in this Git project with veryn."
+    }
+  ]
+}

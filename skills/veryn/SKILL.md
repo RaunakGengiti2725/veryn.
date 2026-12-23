@@ -3,7 +3,9 @@ name: veryn
 description: Review local Git changes with veryn. Use for a parsed change map, authorization checks and HTTP, RPC or topic regressions before proposing a patch.
 ---
 
-Run `veryn check --for-agent` at the project root. Use `--staged` for the index or supply a base ref for a branch review. For local edits, the default base is `HEAD`. With a clean working tree, veryn checks `origin/HEAD`, `origin/main`, `origin/master`, `main`, and `master` in order and uses the first available ref.
+Run `veryn --agent` at the project root. If the Claude Code plugin installed the binary outside PATH, use `"$(git rev-parse --absolute-git-dir)/veryn/bin/veryn" --agent` in that trusted checkout. For an explicit review, use `veryn check --for-agent` with `--staged` for the index or a base ref for a branch review. For local edits, the default base is `HEAD`.
+
+On a clean branch, veryn chooses the first available ref from `origin/HEAD`, `origin/main`, `origin/master`, `main`, then `master`. `veryn --agent` compares against the merge base of `HEAD` and that ref. By default, `veryn check` uses the tip of that ref.
 
 - Exit 0 with no output means that no regression was found in what was checked. It does not approve the change.
 - Exit 3 means review the listed issues. Inspect the cited code before suggesting a minimal fix.

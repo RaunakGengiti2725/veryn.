@@ -14,6 +14,9 @@ uses Node's platform and architecture to resolve `bin/veryn` in one package.
 | macOS | `veryn-darwin-arm64` | `veryn-darwin-x64` |
 | Linux with glibc | `veryn-linux-arm64-gnu` | `veryn-linux-x64-gnu` |
 
+Linux requires glibc 2.34 or newer. The launcher checks for glibc but
+does not enforce the minimum version.
+
 On Linux, the launcher checks `process.report.getReport().header.glibcVersionRuntime`.
 It sets `process.report.excludeEnv` to `true` first when Node supports that
 option. If the report fails or omits the glibc version, the launcher exits

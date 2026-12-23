@@ -67,7 +67,7 @@ There is no comparison with other tools yet. This preview is available from sour
 
 ## Download
 
-The binaries are unsigned. Choose the archive for your system. Linux requires glibc. On macOS, choose `aarch64` for Apple silicon and `x86_64` for Intel.
+The binaries are unsigned. Choose the archive for your system. Linux requires glibc 2.34 or newer. On macOS, choose `aarch64` for Apple silicon and `x86_64` for Intel.
 
 - Linux: `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`
 - macOS: `aarch64-apple-darwin` or `x86_64-apple-darwin`

@@ -66,7 +66,7 @@ For next steps, see [the guide index](README.md).
 
 The first release has not yet been published. Once it is available, open the
 [releases page](https://github.com/RaunakGengiti2725/veryn./releases) and
-choose the target for your system:
+choose the target for your system. Linux requires glibc 2.34 or newer.
 
 | System | Target |
 | --- | --- |
@@ -100,27 +100,96 @@ trust the source and that the checksum matched. After the blocked launch,
 open System Settings > Privacy & Security, choose Open Anyway for `veryn`,
 and run the analysis command again.
 
+## Install in a Git project
+
+Once the preview is public, run this in a trusted project on one of the
+four systems above. You need Git, curl, tar and the checksum tool for
+your system. You do not need Rust.
+
+```sh
+curl -fsSL https://github.com/RaunakGengiti2725/veryn./releases/download/v1.0.0-preview.1/install.sh | sh
+```
+
+This runs a shell script from the release. To inspect it first, save the
+script and read it before running it with `sh`. Its SHA-256 values cover
+the archive and executable. Trust in the script still depends on the
+release publisher.
+
+From the project root, run `.git/veryn/bin/veryn`. In a linked worktree,
+use the path the installer prints. To type just `veryn`, copy the last
+line it prints into the same terminal. It adds the absolute directory
+to PATH for this session. If that copy already comes first on PATH,
+the installer prints just `veryn`.
+
+To use an existing directory you control instead, replace the final
+`sh` in the pipeline with `sh -s -- "$folder"` after setting `folder`.
+The installer leaves your shell profile alone and refuses to overwrite
+a different program. A repeat run checks the local file without downloading
+the archive again. When updating, move the old executable aside first.
+If a download was interrupted, check that no install is running before
+removing the leftover `.veryn-install` directory beside the executable.
+
+## Claude Code
+
+In Claude Code, add the marketplace and install the plugin. Choose
+project scope for the trusted project you want to review.
+
+```text
+/plugin marketplace add RaunakGengiti2725/veryn.
+/plugin install veryn
+```
+
+The plugin includes the skill and two advisory hooks. Until the published
+release checksums are in the plugin, it reports that no release is pinned
+and downloads nothing. With those checksums, the first session in each
+Git project downloads and checks the binary once. Later sessions check the
+local copy. After `Edit`, `Write`, `MultiEdit` or `NotebookEdit`, the hook
+runs `veryn --agent` offline and leaves the edit in place. An edit made
+by a shell command does not start the hook.
+The agent waits for the check after each edit made with those tools.
+On one Mac, two checks of Documenso took about 13 seconds each under the
+default 20-second limit. The policy file in that test named no rules.
+With rules, a check of a project this large can reach the limit before
+the permission checks are compared. The hook then reports an incomplete
+check. It always uses the default limit. For more time, run
+`.git/veryn/bin/veryn check --budget 60` yourself at the project root.
+Other projects may take more or less time.
+
+The hook shows you a notice for findings, incomplete checks and errors.
+It also sends fixed advice to the agent. For findings and incomplete
+checks it asks the agent to run `veryn --agent` to inspect the details.
+The notice itself contains no code or paths from the report. Findings
+appear after every edit. With Python 3 and a session ID, the hook keeps
+a fingerprint under the Git directory. It skips a notice for an incomplete
+check or error only when the result matches the previous check in that
+session. If the hook cannot use that state, it shows the notice again.
+A quiet hook does not approve the change. Use either the plugin or the
+separate Claude Code hooks from setup to avoid checking each edit twice.
+
+The plugin does not change your terminal PATH. After the first successful
+session, run `.git/veryn/bin/veryn` at the project root. In a linked
+worktree, use `"$(git rev-parse --absolute-git-dir)/veryn/bin/veryn"`.
+We have tested these hooks with simulated events only.
+
 ## Add the review skill to a project
 
-Install the `veryn` executable first and check that `veryn --version` works
-in the shell your agent uses. The skill gives your agent review instructions.
-It does not install the executable or enable hooks.
+With Node.js and npm available, run `npx skills add RaunakGengiti2725/veryn.`
+from the project you want to review. Keep the final period. This fetches
+review instructions only. It does not install the executable or enable
+hooks. Install the binary first and make it available to your agent.
 
-We have not tested this command against the public repository yet.
-Run it from the project you want to review with Node.js and npm available.
-The period after `veryn` is part of the repository name.
+Choose your agent and project scope when prompted. If you want to select
+the skill by name, use the full folder path so the installer copies only
+the skill directory.
 
 ```sh
 npx skills add "RaunakGengiti2725/veryn./skills/veryn" --skill veryn
 ```
 
-Choose your agent and project scope when prompted. The installer uses the
-network to fetch the skill. The `skills/veryn` path selects just the folder
-containing `SKILL.md`. Review the files it adds before committing them.
-
-Ask your agent to use the veryn skill to review your changes. The local
-check reads the code without sending it to a model. Your agent can still
-share the report with its model, so review your agent's privacy settings.
+We have checked local skill discovery only. The public installation uses
+the network. Review the files it adds before committing them. The check
+runs locally, but your agent can share the report with its model. Review
+your agent's privacy settings.
 
 ## Supply chain
 
