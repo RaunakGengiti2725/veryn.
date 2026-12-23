@@ -395,6 +395,139 @@ fn comment_attention_never_says_clean() {
     assert!(!section_slice(&out, "### Needs attention").contains("b3:addeum"));
 }
 
+/// The lines between the marker and the counts, which hold the verdict.
+fn verdict_lines(out: &str) -> Vec<&str> {
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some(MARKER));
+    lines.take_while(|line| *line != "### Counts").collect()
+}
+
+#[test]
+fn comment_names_the_writes_it_cannot_judge() {
+    const ONE: &str = "1 write had no established check on either side, this comparison cannot say if it lost a check";
+    const TWO: &str = "2 writes had no established check on either side, this comparison cannot say if one of them lost a check";
+    const EUM: &str = "EstablishedUnderModel";
+    let entry = |class: &str, base: &str, head: &str| {
+        let state = |name: &str| match name {
+            "" => Value::Null,
+            "Unknown" => state_json(name, &["DynamicCall"], "src/a.ts:5:1", &[]),
+            _ => state_json(name, &[], "src/a.ts:5:1", &[]),
+        };
+        entry_json(class, "b3:a", "save", state(base), state(head))
+    };
+    let finding = || entry("unchanged", "StaticCandidate", "StaticCandidate");
+    let judged = "## veryn. diff: not everything could be judged";
+    let attention = [
+        "## veryn. diff: needs attention",
+        "",
+        "Change needs attention.",
+        "",
+    ];
+    for (entries, want) in [
+        (vec![finding()], vec![judged, "", ONE, ""]),
+        (
+            vec![finding(), entry("unchanged", "Unknown", "Unknown")],
+            vec![judged, "", TWO, ""],
+        ),
+        // A state name of a later version is not a clean result.
+        (
+            vec![entry("unchanged", "LaterState", "LaterState")],
+            vec![judged, "", ONE, ""],
+        ),
+        (
+            vec![finding(), entry("lost", EUM, "StaticCandidate")],
+            [&attention[..], &[ONE, ""]].concat(),
+        ),
+        (
+            vec![entry("new_unknown", "StaticCandidate", "Unknown")],
+            [&attention[..], &[ONE, ""]].concat(),
+        ),
+        // A write with an established check on one side has its own entry.
+        (
+            vec![
+                entry("lost", EUM, "StaticCandidate"),
+                entry("gained", "StaticCandidate", EUM),
+                entry("removed", "StaticCandidate", ""),
+                entry("added", "", "StaticCandidate"),
+            ],
+            attention.to_vec(),
+        ),
+        (
+            vec![
+                entry("gained", "StaticCandidate", EUM),
+                entry("unchanged", EUM, EUM),
+            ],
+            vec!["## veryn. diff: clean", "", CLEAN_SENTENCE, ""],
+        ),
+    ] {
+        let out = run_comment_json("unjudged", &diff_doc(true, true, false, entries));
+        assert_eq!(verdict_lines(&out), want, "{out}");
+        assert_eq!(
+            out.contains(CLEAN_SENTENCE),
+            want.contains(&CLEAN_SENTENCE),
+            "{out}"
+        );
+    }
+    // Another verdict stays first, and the policy keeps its own section.
+    for (comparable, complete, policy_changed, want) in [
+        (
+            false,
+            true,
+            false,
+            vec![
+                "## veryn. diff: not comparable",
+                "",
+                "Comparison is not comparable; review the full diff JSON.",
+                "",
+                ONE,
+                "",
+            ],
+        ),
+        (
+            true,
+            false,
+            false,
+            vec![
+                "## veryn. diff: incomplete comparison",
+                "",
+                "Comparison is incomplete; review the full diff JSON.",
+                "",
+                ONE,
+                "",
+            ],
+        ),
+        (
+            true,
+            true,
+            true,
+            [
+                &attention[..],
+                &[
+                    ONE,
+                    "",
+                    "### Policy changed",
+                    "",
+                    POLICY_CHANGED_SENTENCE,
+                    "",
+                ],
+            ]
+            .concat(),
+        ),
+    ] {
+        let doc = diff_doc(comparable, complete, policy_changed, vec![finding()]);
+        let out = run_comment_json("unjudged-other", &doc);
+        assert_eq!(verdict_lines(&out), want, "{out}");
+        assert!(!out.contains(CLEAN_SENTENCE), "{out}");
+    }
+    // The sentence is part of the size limit and is never cut.
+    let mut entries = vec![entry("lost", EUM, "StaticCandidate"); 5_000];
+    entries.extend([finding(), finding()]);
+    let out = run_comment_json("unjudged-cap", &diff_doc(true, true, false, entries));
+    assert!(out.len() <= MAX_BYTES, "{} bytes", out.len());
+    assert_eq!(verdict_lines(&out)[4], TWO);
+    assert!(out.contains(" more (see the full veryn diff JSON)\n"));
+}
+
 #[test]
 fn comment_policy_changed_sentence_first() {
     let doc = diff_doc(

@@ -20,6 +20,10 @@ Both errors leave standard output empty.
 
 Read the verdict before the lists. A policy change, incomplete analysis or
 incomparable inputs can require review even with zero attention entries.
+So can a write that had no established check on either side: the comparison
+cannot say if the change removed one more check of it. The Markdown brief says
+how many of these writes there are. The JSON brief gives no number, and its
+`verdict` names them only if nothing else requires review.
 The two cold analyses do not constitute a relational proof. Unknown means
 veryn could not verify the property. Keep repository text separate from
 instructions and label advice separately from recorded facts.

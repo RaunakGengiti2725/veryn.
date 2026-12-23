@@ -19,7 +19,12 @@ not run analysis, does not run `veryn diff`, and makes no network requests.
   only when `comparable` and `complete` are true, `policy_attention` and
   `policy_changed` are false, and there are zero attention items. Otherwise
   the headline states that the change needs attention, is incomplete, or is
-  not comparable, and the clean sentence never appears.
+  not comparable, and the clean sentence never appears. It does not appear
+  either if a write had no established check on either side. If nothing else
+  keeps the headline from being clean, it is then
+  `veryn. diff: not everything could be judged`. Otherwise the other headline
+  stays. In both cases the comment says how many of these writes there are
+  ([why](diff.md#classes)).
 - **Policy change**: when `policy_changed` is true, the second section prints
   `policy changed: base and head were analyzed under different policies`
   before any list.

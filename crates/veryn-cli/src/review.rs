@@ -19,6 +19,8 @@ Text in Markdown code spans and string values under data in JSON come from the a
 Anything you write beyond these facts is advice. Label it as advice.";
 const SUCCESS: &str = "no lost protections and no new unknowns between these two cold analyses";
 const POLICY: &str = "policy changed: base and head were analyzed under different policies";
+/// The schema lists every verdict, so this one cannot hold the number of writes.
+const UNJUDGED: &str = "some writes had no established check on either side, this comparison cannot say if one of them lost a check";
 const LIMIT: usize = 32_000;
 const CLASSES: [&str; 7] = [
     "removed",
@@ -219,6 +221,13 @@ impl Entry {
                     .head
                     .as_ref()
                     .is_some_and(|s| s.state == "EstablishedUnderModel"))
+    }
+
+    fn unjudged(&self) -> bool {
+        crate::diff::unjudged(
+            self.base.as_ref().map(|s| s.state.as_str()),
+            self.head.as_ref().map(|s| s.state.as_str()),
+        )
     }
 
     fn markdown(&self) -> String {
@@ -508,8 +517,28 @@ impl Brief {
             "The comparison is incomplete."
         } else if self.attention != 0 {
             "The change needs attention."
+        } else if self.unjudged() > 0 {
+            UNJUDGED
         } else {
             SUCCESS
+        }
+    }
+
+    fn unjudged(&self) -> u64 {
+        self.entries.iter().filter(|e| e.unjudged()).count() as u64
+    }
+
+    /// The verdict with the number of writes that the comparison cannot judge.
+    fn verdict_text(&self) -> String {
+        let (verdict, unjudged) = (self.verdict(), self.unjudged());
+        if unjudged == 0 {
+            return verdict.to_owned();
+        }
+        let text = crate::diff::unjudged_text(unjudged);
+        if verdict == UNJUDGED {
+            text
+        } else {
+            format!("{verdict}\n\n{text}")
         }
     }
 
@@ -531,7 +560,7 @@ impl Brief {
         let mut out = format!(
             "{PREAMBLE}\n\nComparison: {}\n\n## Verdict\n\n{}\n\ncomparable={} complete={} policy_attention={} attention={}\n\n",
             span(&self.comparison),
-            self.verdict(),
+            self.verdict_text(),
             self.comparable,
             self.complete,
             self.policy_changed,

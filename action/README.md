@@ -63,7 +63,11 @@ jobs:
 ```
 
 After posting, the check fails exactly when `veryn diff` exits 3. Exit 0
-passes. Other diff errors stop the job before posting. Pull requests from
+passes. A green check does not say that every write was judged. If
+`veryn diff` exits 0 and a write had no established check on either side, the
+check is green and the headline of the comment is
+`veryn. diff: not everything could be judged`. Other diff errors stop the job
+before posting. Pull requests from
 forks get a read-only token, so posting fails there.
 
 If a run stops before posting, the previous comment stays unchanged. It

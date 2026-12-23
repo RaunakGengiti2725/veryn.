@@ -391,6 +391,25 @@ pub(crate) fn changed_candidate(base: Option<&str>, head: Option<&str>) -> bool 
     base == Some("Unknown") && head == Some("StaticCandidate")
 }
 
+/// A write without an established check on either side. If the change takes one more
+/// check away from it, its entry stays the same, so nobody can tell from the entry.
+/// A state name that this version does not know counts as well.
+pub(crate) fn unjudged(base: Option<&str>, head: Option<&str>) -> bool {
+    matches!((base, head), (Some(base), Some(head)) if base != EUM && head != EUM)
+}
+
+/// The sentence about these writes. It never claims that a check was lost.
+pub(crate) fn unjudged_text(count: u64) -> String {
+    let (writes, which) = if count == 1 {
+        ("write", "it")
+    } else {
+        ("writes", "one of them")
+    };
+    format!(
+        "{count} {writes} had no established check on either side, this comparison cannot say if {which} lost a check"
+    )
+}
+
 /// Older diffs can omit a candidate from both the attention count and the list.
 pub(crate) fn stale_candidate(entry: &serde_json::Value) -> bool {
     entry["class"] == "changed"
@@ -412,6 +431,13 @@ impl Entry {
             ),
             Class::Gained | Class::Unchanged => false,
         }
+    }
+
+    fn unjudged(&self) -> bool {
+        unjudged(
+            self.base.as_ref().map(|s| s.name.as_str()),
+            self.head.as_ref().map(|s| s.name.as_str()),
+        )
     }
 
     /// One summary line: class, site, callee hint and the state transition.
@@ -724,6 +750,9 @@ impl<'a> Diff<'a> {
     fn attention(&self) -> u64 {
         self.entries.iter().filter(|e| e.attention()).count() as u64
     }
+    fn unjudged(&self) -> u64 {
+        self.entries.iter().filter(|e| e.unjudged()).count() as u64
+    }
     /// Exit 0 only for comparable, complete sides analyzed under the same policy
     /// with no attention item. Each side is judged under its own policy, so a
     /// weakened head policy could otherwise make a lost protection read as a gain.
@@ -815,9 +844,8 @@ impl<'a> Diff<'a> {
         for entry in self.entries.iter().filter(|e| e.attention()) {
             line(&mut out, entry.summary_line());
         }
-        if self.clean() {
-            line(&mut out, CLEAN);
-        } else {
+        let unjudged = self.unjudged();
+        if !self.clean() {
             line(
                 &mut out,
                 format!(
@@ -828,6 +856,11 @@ impl<'a> Diff<'a> {
                     self.policy_changed()
                 ),
             );
+        } else if unjudged == 0 {
+            line(&mut out, CLEAN);
+        }
+        if unjudged > 0 {
+            line(&mut out, unjudged_text(unjudged));
         }
         out
     }
@@ -915,6 +948,54 @@ fn changed_candidate_attention_requires_both_states() {
         };
         assert_eq!(entry.class, class, "{from} -> {to}");
         assert_eq!(entry.attention(), attention, "{from} -> {to}");
+    }
+}
+
+#[test]
+fn unjudged_needs_both_sides_and_no_established_check() {
+    let open = [
+        "StaticCandidate",
+        "ReproducedViolation",
+        "ReproducedRegression",
+        "Unknown",
+        "Unresolved",
+        "Conflict",
+        "a state of a later version",
+    ];
+    for base in open {
+        for head in open {
+            assert!(unjudged(Some(base), Some(head)), "{base} -> {head}");
+        }
+        assert!(!unjudged(Some(base), Some(EUM)), "{base}");
+        assert!(!unjudged(Some(EUM), Some(base)), "{base}");
+        assert!(!unjudged(Some(base), None), "{base}");
+        assert!(!unjudged(None, Some(base)), "{base}");
+    }
+    assert!(!unjudged(Some(EUM), Some(EUM)));
+    assert!(!unjudged(None, None));
+}
+
+/// Unknown writes can stand in a complete comparison without an attention item.
+#[test]
+fn unknown_writes_are_not_called_clean() {
+    use crate::shared_fixture::{Case, injected};
+    for (case, sentence) in [
+        (
+            Case::Successful,
+            "2 writes had no established check on either side, this comparison cannot say if one of them lost a check",
+        ),
+        (
+            Case::Lost,
+            "3 writes had no established check on either side, this comparison cannot say if one of them lost a check",
+        ),
+    ] {
+        let report = injected(case);
+        let diff = Diff::new(&report, &report);
+        // The exit code stays 0, only the words differ.
+        assert!(diff.complete() && diff.clean());
+        let summary = diff.summary();
+        assert!(!summary.contains(CLEAN), "{summary}");
+        assert!(summary.ends_with(&format!("\n{sentence}\n")), "{summary}");
     }
 }
 

@@ -21,6 +21,7 @@ const TITLE: &str = "veryn. diff v0: comparison of two cold analyses, not a rela
 const CLEAN: &str = "no lost protections and no new unknowns between these two cold analyses\n";
 const POLICY_LINE: &str =
     "\npolicy changed: base and head were analyzed under different policies\n";
+const ONE_UNJUDGED: &str = "1 write had no established check on either side, this comparison cannot say if it lost a check";
 const CLASSES: [&str; 7] = [
     "removed",
     "added",
@@ -538,14 +539,19 @@ fn diff_policy_changed() {
     assert!(!summary.contains("\ngained "), "{summary}");
     no_success_words(&summary);
 
-    // The same tree on both sides: one policy, exit 0, no policy line.
+    // The same tree on both sides: one policy, exit 0, no policy line. Its write has
+    // no established check, so the summary does not say that nothing was lost.
     let (doc, exit) = json(&base, &base);
     assert_eq!(doc["policy_attention"], false);
     assert_eq!(exit, 0);
     let (summary, exit) = text(&base, &base);
     assert_eq!(exit, 0);
     assert!(!summary.contains(POLICY_LINE), "{summary}");
-    assert!(summary.ends_with(CLEAN), "{summary}");
+    assert!(!summary.contains(CLEAN), "{summary}");
+    assert!(
+        summary.ends_with(&format!("\n{ONE_UNJUDGED}\n")),
+        "{summary}"
+    );
 }
 
 #[test]
@@ -1509,6 +1515,187 @@ fn saved_reviews(file: &str, doc: &Value) -> (String, Value) {
         String::from_utf8(comment.stdout).unwrap(),
         serde_json::from_slice(&review.stdout).unwrap(),
     )
+}
+
+/// A write without an established check can lose its last check, and its entry stays
+/// the same. The three commands say so in place of the clean sentence.
+#[test]
+fn diff_never_calls_an_unjudged_write_clean() {
+    const TWO: &str = "2 writes had no established check on either side, this comparison cannot say if one of them lost a check";
+    const SOME: &str = "some writes had no established check on either side, this comparison cannot say if one of them lost a check";
+    const SURE: &str = "  await requireWorkspaceAdmin(user, ws);\n";
+    const WEAK: &str = "  if (mode) {\n    await requireWorkspaceAdmin(user, ws);\n  }\n";
+    const SAME: (&str, &str, &str) = ("README.md", "a\n", "a\n");
+    let dir = temp_dir("unjudged");
+    // Two handlers, each with one write. The rows give the check of each handler.
+    let project = |name: String, checks: [&str; 2], (file, text): (&str, &str)| {
+        let path = copy_fixture("label_exit", true);
+        let policy = path.join("policy.toml");
+        let mut rules = fs::read_to_string(&policy).unwrap();
+        for (handler, check) in ["first", "second"].into_iter().zip(checks) {
+            rules.push_str(&format!(
+                "\n[[entrypoint]]\nmatch = {{ file = \"src/{handler}.ts\", export = \"{handler}\" }}\nprincipal = \"param:0\"\n"
+            ));
+            fs::write(
+                path.join(format!("src/{handler}.ts")),
+                format!(
+                    r#"import {{ requireWorkspaceAdmin }} from "./auth";
+import {{ loadWorkspace, saveWorkspace }} from "./db";
+
+export async function {handler}(user, wsId, mode) {{
+  const ws = await loadWorkspace(wsId);
+{check}  await saveWorkspace(ws, {{}});
+}}
+"#
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(policy, rules).unwrap();
+        fs::write(path.join(file), text).unwrap();
+        let project = dir.join(name);
+        fs::rename(path, &project).unwrap();
+        project.to_str().unwrap().to_owned()
+    };
+    for (row, (name, before, after, (file, old, new), headline, sentence)) in [
+        (
+            "the last check of an open write goes",
+            [WEAK, SURE],
+            ["", SURE],
+            SAME,
+            "not everything could be judged",
+            ONE_UNJUDGED,
+        ),
+        (
+            "two open writes, one loses its last check",
+            [WEAK, WEAK],
+            [WEAK, ""],
+            SAME,
+            "not everything could be judged",
+            TWO,
+        ),
+        (
+            "equal folders",
+            ["", SURE],
+            ["", SURE],
+            SAME,
+            "not everything could be judged",
+            ONE_UNJUDGED,
+        ),
+        // This file can lead an import to other code, and no entry shows it.
+        (
+            "tsconfig.json alone",
+            [WEAK, SURE],
+            [WEAK, SURE],
+            (
+                "tsconfig.json",
+                "{}\n",
+                "{\"compilerOptions\":{\"strict\":true}}\n",
+            ),
+            "not everything could be judged",
+            ONE_UNJUDGED,
+        ),
+        (
+            "firestore.rules alone",
+            [WEAK, SURE],
+            [WEAK, SURE],
+            ("firestore.rules", "// a\n", "// b\n"),
+            "incomplete comparison",
+            ONE_UNJUDGED,
+        ),
+        (
+            "an open write beside a lost check",
+            [WEAK, SURE],
+            [WEAK, ""],
+            SAME,
+            "needs attention",
+            ONE_UNJUDGED,
+        ),
+        (
+            "a lost check alone",
+            [SURE, SURE],
+            [SURE, ""],
+            SAME,
+            "needs attention",
+            "",
+        ),
+        (
+            "the only open write is repaired",
+            [WEAK, SURE],
+            [SURE, SURE],
+            SAME,
+            "clean",
+            "",
+        ),
+        (
+            "all writes stay established",
+            [SURE, SURE],
+            [SURE, SURE],
+            ("README.md", "a\n", "b\n"),
+            "clean",
+            "",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let base = project(format!("{row}-base"), before, (file, old));
+        let head = project(format!("{row}-head"), after, (file, new));
+        let (verdict, exit) = match headline {
+            "clean" => (CLEAN.trim_end(), 0),
+            "not everything could be judged" => (SOME, 0),
+            "needs attention" => ("The change needs attention.", 3),
+            "incomplete comparison" => ("The comparison is incomplete.", 3),
+            other => panic!("{other}"),
+        };
+        let (doc, status) = json(&base, &head);
+        assert_eq!(status, exit, "{name}: {doc:#}");
+        let (summary, status) = text(&base, &head);
+        assert_eq!(status, exit, "{name}: {summary}");
+        let saved = dir.join(format!("{row}.json"));
+        let saved = saved.to_str().unwrap();
+        let (comment, brief) = saved_reviews(saved, &doc);
+        let review = veryn(&["review", "--for-agent", saved]);
+        assert_eq!(code(&review), 0, "{name}");
+        let review = String::from_utf8(review.stdout).unwrap();
+        for out in [&summary, &comment, &review] {
+            assert_eq!(
+                out.matches("no established check on either side").count(),
+                usize::from(!sentence.is_empty()),
+                "{name}: {out}"
+            );
+            assert!(out.contains(sentence), "{name}: {out}");
+            assert_eq!(
+                out.contains(CLEAN.trim_end()),
+                headline == "clean",
+                "{name}: {out}"
+            );
+        }
+        assert_eq!(
+            comment.lines().nth(1),
+            Some(format!("## veryn. diff: {headline}").as_str()),
+            "{name}"
+        );
+        assert_eq!(brief["verdict"], verdict, "{name}");
+        // An older result comes first, and the new sentence is the last line.
+        assert_eq!(
+            summary.contains("\nneeds attention: attention_items="),
+            exit == 3,
+            "{name}: {summary}"
+        );
+        if !sentence.is_empty() {
+            assert!(
+                summary.ends_with(&format!("\n{sentence}\n")),
+                "{name}: {summary}"
+            );
+        }
+        if headline == "needs attention" {
+            let first = &brief["data"]["needs_attention"]["entries"][0];
+            assert_eq!(first["class"], "lost", "{name}");
+            assert_eq!(first["head"]["at"], "src/second.ts:6:9", "{name}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn attention_section(comment: &str) -> &str {
