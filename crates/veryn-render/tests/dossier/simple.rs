@@ -158,6 +158,38 @@ fn empty_comparison_cannot_date_missing_checks_or_unmatched_calls() {
 }
 
 #[test]
+fn simple_says_that_an_old_finding_was_not_judged() {
+    let worse = "veryn cannot say if the change made it worse";
+    for (n, checks) in [(1, "1 permission check"), (2, "2 permission checks")] {
+        let mut doc = good();
+        doc["clean"] = json!(false);
+        doc["importers_incomplete"] = json!(false);
+        for side in ["base", "head"] {
+            doc["diff"]["entries"][0][side]["state"] = json!("StaticCandidate");
+        }
+        doc["diff"]["entries"] = json!(vec![doc["diff"]["entries"][0].clone(); n]);
+        doc["not_judged"] = json!(vec![json!({"id":"b3:1","at":"src/a.ts:1:2"}); n]);
+        let label = format!(
+            "{checks} already looked missing before this change, {worse}</strong> <code>src/a.ts:1:2</code>"
+        );
+        // The page looks finished neither alone nor beside an issue.
+        for issues in [json!([]), json!([{"kind":"http","at":"clients/a.ts:4"}])] {
+            doc["issues"] = issues;
+            let front = opening(&doc);
+            assert_eq!(front.matches(&label).count(), 1, "{front}");
+            assert!(front.contains("Check incomplete"), "{front}");
+            assert!(!front.contains("No open points reported"), "{front}");
+        }
+        // No finding stood there before.
+        for row in doc["diff"]["entries"].as_array_mut().unwrap() {
+            row["base"]["state"] = json!("Conflict");
+        }
+        let front = opening(&doc);
+        assert!(front.contains("veryn cannot say since when") && !front.contains(worse));
+    }
+}
+
+#[test]
 fn simple_says_when_zero_counts_leave_a_check_incomplete() {
     let mut doc = good();
     doc["clean"] = json!(false);

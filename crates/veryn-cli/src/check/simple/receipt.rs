@@ -1,4 +1,4 @@
-use super::report::{display_path, finding, unflagged};
+use super::report::{display_path, finding, undecided, unflagged};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,9 +34,23 @@ fn retained(diff: &Value) -> usize {
         .count()
 }
 
+/// Findings from before a change that the comparison cannot judge.
+fn unjudged(doc: &Value) -> Option<String> {
+    let mut group = unflagged(doc).filter(|entry| undecided(doc) && finding(&entry["base"]));
+    let at = display_path(text(&group.next()?["head"]["at"]));
+    let n = 1 + group.count() as u64;
+    Some(format!(
+        "{n} permission check{} already looked missing before this change, veryn cannot say if the change made it worse{at}",
+        plural(n)
+    ))
+}
+
 fn prior(doc: &Value) -> Option<String> {
     let mut facts = Vec::new();
     for known in [true, false] {
+        if known && undecided(doc) {
+            continue;
+        }
         let mut group = unflagged(doc).filter(|entry| finding(&entry["base"]) == known);
         if let Some(first) = group.next() {
             let n = 1 + group.count() as u64;
@@ -317,6 +331,7 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
     let issue = issue(doc);
     let deleted = deleted_warning(&doc["graph"]);
     let prior = prior(doc);
+    let unjudged = unjudged(doc);
     let reasons = gaps(doc);
     let folder = text(&doc["receipt"]).contains("no git, comparing folders");
     let empty = doc["empty_comparison"] == true;
@@ -326,6 +341,7 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
         && issue.is_none()
         && deleted.is_none()
         && prior.is_none()
+        && unjudged.is_none()
         && reasons.is_empty()
         && (doc["clean"] == true || total > 0)
     {
@@ -388,12 +404,16 @@ pub(super) fn render(doc: &Value, map: Option<String>) -> String {
         && (diff["complete"] != true
             || diff["base"]["complete"] != true
             || diff["head"]["complete"] != true);
-    let uncertain = !empty && rows(&doc["issues"]).is_empty() && doc["clean"] != true;
+    let uncertain =
+        !empty && unjudged.is_none() && rows(&doc["issues"]).is_empty() && doc["clean"] != true;
     if reasons.is_empty() && (total > 0 || uncertain || incomplete) {
         reasons.push("not everything could be checked".into());
     }
     if total > 0 {
         reasons.push(format!("{total} open point{}", plural(total)));
+    }
+    if let Some(fact) = unjudged {
+        reasons.insert(0, fact);
     }
     if !reasons.is_empty() {
         lines.push(format!("  ? {} (veryn why)", reasons.join(", ")));
@@ -537,16 +557,27 @@ pub(super) fn why(doc: &Value) -> String {
             ));
         }
     }
+    let open = undecided(doc);
     for entry in unflagged(doc) {
-        let detail = if doc["empty_comparison"] != true && finding(&entry["base"]) {
-            "already looked missing before this change"
+        let (mark, detail) = if doc["empty_comparison"] == true || !finding(&entry["base"]) {
+            ("!", "looks missing, veryn cannot say since when")
+        } else if open {
+            (
+                "?",
+                "already looked missing before this change, veryn cannot say if the change made it worse",
+            )
         } else {
-            "looks missing, veryn cannot say since when"
+            ("!", "already looked missing before this change")
         };
         lines.push(format!(
-            "! Permission check {detail}{}",
+            "{mark} Permission check {detail}{}",
             display_path(text(&entry["head"]["at"]))
         ));
+    }
+    if open {
+        lines.push(
+            "veryn notices a lost check only where it confirmed one before the change.".into(),
+        );
     }
     if count(&doc["already_unmatched"]) > 0 && doc["empty_comparison"] == true {
         lines.push(format!(

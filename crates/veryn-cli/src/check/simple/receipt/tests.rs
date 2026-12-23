@@ -135,6 +135,87 @@ fn existing_findings_stay_visible_even_when_a_document_is_clean() {
     assert!(show(&v).contains("1 call had no matching route"));
 }
 
+/// Writes that looked missing on both sides, judged or `open`.
+fn with_old_findings(total: usize, open: bool) -> Value {
+    let mut v = sample();
+    let entry = |i: usize| {
+        let side = json!({"state":"StaticCandidate","at":format!("a{i}.ts:9:3")});
+        json!({"id":i,"class":"unchanged","attention":false,"base":side,"head":side})
+    };
+    v["diff"]["entries"] = (0..total).map(entry).collect();
+    if open {
+        v["clean"] = json!(false);
+        v["not_judged"] = (0..total).map(|i| json!({"id":i})).collect();
+    }
+    v
+}
+
+#[test]
+fn an_old_finding_that_is_not_judged_is_a_question() {
+    let title = "veryn. 4 files changed on this branch, 7 files depend on them";
+    let map = "  map  .git/veryn/map.html   (veryn open)";
+    let old = "already looked missing before this change";
+    let worse = "veryn cannot say if the change made it worse \"a0.ts:9:3\"";
+    for (n, checks) in [(1, "1 permission check"), (2, "2 permission checks")] {
+        assert_eq!(
+            show(&with_old_findings(n, false)),
+            format!("{title}\n  ! {checks} {old} \"a0.ts:9:3\" (veryn why)\n{map}")
+        );
+        let question = format!("  ? {checks} {old}, {worse}");
+        let mut v = with_old_findings(n, true);
+        assert_eq!(show(&v), format!("{title}\n{question} (veryn why)\n{map}"));
+        // It never hides behind the short line for open points, and they stay visible.
+        let more = ", not everything could be checked";
+        v["diff"]["complete"] = json!(false);
+        assert_eq!(
+            show(&v),
+            format!("{title}\n{question}{more} (veryn why)\n{map}")
+        );
+        v["diff"]["complete"] = json!(true);
+        v["unknown"] = json!(1);
+        assert_eq!(
+            show(&v),
+            format!("{title}\n{question}{more}, 1 open point (veryn why)\n{map}")
+        );
+        // Nor is it dropped beside a warning of its own.
+        v["already_unmatched"] = json!(1);
+        let out = show(&v);
+        assert!(
+            out.contains("\n  ! 1 call had no") && out.contains(&question),
+            "{out}"
+        );
+    }
+    // No finding stood there before, so veryn cannot say since when the check is missing.
+    let mut v = with_old_findings(1, true);
+    v["diff"]["entries"][0]["base"]["state"] = json!("Conflict");
+    let since = "! 1 permission check looks missing, veryn cannot say since when \"a0.ts:9:3\"";
+    assert_eq!(
+        show(&v),
+        format!(
+            "{title}\n  {since} (veryn why)\n  ? not everything could be checked (veryn why)\n{map}"
+        )
+    );
+}
+
+#[test]
+fn why_gives_one_reason_for_all_findings_that_are_not_judged() {
+    let reason = "veryn notices a lost check only where it confirmed one before the change.";
+    let old = "Permission check already looked missing before this change";
+    let worse = "veryn cannot say if the change made it worse";
+    for n in [1, 3] {
+        let out = why(&with_old_findings(n, false));
+        assert_eq!(out.matches(&format!("\n! {old} \"a")).count(), n, "{out}");
+        assert!(!out.contains(reason) && !out.contains(worse), "{out}");
+        let out = why(&with_old_findings(n, true));
+        assert_eq!(
+            out.matches(&format!("\n? {old}, {worse} \"a")).count(),
+            n,
+            "{out}"
+        );
+        assert_eq!(out.matches(&format!("\n{reason}\n")).count(), 1, "{out}");
+    }
+}
+
 #[test]
 fn five_lines_keep_every_warning_even_with_a_hostile_path() {
     let mut v = sample();
@@ -160,6 +241,19 @@ fn five_lines_keep_every_warning_even_with_a_hostile_path() {
         }
         let out = show(&v);
         assert_eq!(out.lines().count(), 5, "{out}");
+        let mut open = v.clone();
+        open["not_judged"] = json!([{"id":"b3:1"}]);
+        let out_open = show(&open);
+        assert_eq!(out_open.lines().count(), 5, "{out_open}");
+        for part in [
+            "a.ts:4",
+            "made it worse \"x.ts:7\"",
+            "2 calls",
+            "time limit",
+            "3 open points",
+        ] {
+            assert!(out_open.contains(part), "{part}: {out_open}");
+        }
         for part in [
             "at least 7",
             "a.ts:4",
