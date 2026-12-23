@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="798" height="164" viewBox="0 0 798 164" role="img" aria-label="veryn. 1 file changed since your last commit, no file found that depends on it ! 1 needs a look &quot;src/workspace.ts:9:9&quot; a permission check no longer holds here ? not everything could be checked (veryn why) map .git/veryn/map.html (veryn open)">
+<desc>Output of the command veryn, built from commit 25ed4cf97211e7c26ad0e1e7046d904d98f556f9. Exit code 3.</desc>
+<rect width="798" height="164" rx="10" fill="#0d1117"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15">
+<text x="24" y="48" fill="#e6edf3" xml:space="preserve">$ veryn</text>
+<text x="24" y="72" fill="#e6edf3" xml:space="preserve">veryn. 1 file changed since your last commit, no file found that depends on it</text>
+<text x="24" y="96" fill="#d29922" xml:space="preserve">  ! 1 needs a look &quot;src/workspace.ts:9:9&quot;  a permission check no longer holds here</text>
+<text x="24" y="120" fill="#8b949e" xml:space="preserve">  ? not everything could be checked (veryn why)</text>
+<text x="24" y="144" fill="#e6edf3" xml:space="preserve">  map  .git/veryn/map.html   (veryn open)</text>
+</g>
+</svg>

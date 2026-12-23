@@ -2,13 +2,23 @@
 
 **Public preview.** veryn. looks for edits, for example from a coding agent, that drop a permission check, and it lists what it could not decide. It reads source code on your computer and calls no language model.
 
+1. **Install** into one Git project, on macOS or on Linux with glibc 2.34 or newer, from the release on. In Claude Code, run `/plugin marketplace add RaunakGengiti2725/veryn.` and then `/plugin install veryn`, and choose project scope. In any other terminal, run `curl -fsSL https://github.com/RaunakGengiti2725/veryn./releases/download/v1.0.0-preview.1/install.sh | sh` in your project. Then run the last line that it prints, so that this terminal finds `veryn`.
+2. **Run** `veryn` in your project after an edit. The Claude Code plugin runs the same check after each edit by itself, but draws no map. It does not change your `PATH`, so to run veryn. yourself after a plugin install, type `.git/veryn/bin/veryn` at the project root.
+3. **Read** the answer. After a run, `veryn open` shows the map and `veryn why` gives the reasons. After a plugin install, use the same path for these two.
+
+![Terminal output of veryn. One file changed since the last commit, and no file was found that depends on it. A permission check no longer holds in src/workspace.ts at line 9. Not everything could be checked.](docs/receipt.svg)
+
+Real output of `veryn`, exit code 3, for the edit in the [example below](#the-30-second-demo), which has a policy. Permission checks need a `policy.toml` file that you write. **Unknown is never a pass.** Known limits and assumptions are listed in [docs/limits.md](docs/limits.md). Read them before relying on a report.
+
+## What you are looking at
+
 ![One handler, updateWorkspace, has two recorded guard sites and one Established operation. A warning says the scan is incomplete.](crates/veryn-render/authorization-map.png)
 
 `veryn view` draws this map from a saved report. Green means that the check was established under your policy. The notice says that the scan was incomplete.
 
-Deep checks need a `policy.toml` file. **Unknown is never a pass.** Known limits and assumptions are listed in [docs/limits.md](docs/limits.md). Read them before relying on a report.
-
 ## Use veryn. with a coding agent
+
+With veryn. installed, `veryn setup` looks for Claude Code, Cursor, Codex and OpenCode in this project and sets up project hooks for them. It does not overwrite existing settings. For Claude Code, use either the plugin or these hooks, not both, or each edit is checked twice. The hooks work only if your editor finds `veryn` on its `PATH`; the Claude Code plugin does not need that. `veryn --agent` prints a short brief for an agent. `veryn help all` lists every command.
 
 For a source install, you need [rustup](https://rustup.rs/), Rust 1.100.1 and a native C/C++ toolchain. Clone the repository and enter the checkout.
 
@@ -53,7 +63,7 @@ The connections in the report come from parsed source code. No model draws them,
 
 An AI-style edit swaps a permission check. In the base, the `else` branch of `updateWorkspace` calls `requireWorkspaceAdmin(user, ws)` before writing to the database. In the head, the same branch calls `requireLogin(user)` instead. The edited function still looks guarded.
 
-The [map at the top](#veryn) shows the base project analyzed with veryn. at `781d6fb`. To make your own, run `veryn analyze <dir> --coverage --format json > report.json`, then `veryn view report.json --out map.html`.
+The [map above](#what-you-are-looking-at) shows the base project analyzed with veryn. at `781d6fb`. To make your own, run `veryn analyze <dir> --coverage --format json > report.json`, then `veryn view report.json --out map.html`.
 
 <!-- veryn:demo:source:begin -->
 ```diff

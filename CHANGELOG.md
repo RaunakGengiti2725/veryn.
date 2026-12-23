@@ -21,4 +21,4 @@ This preview helps you review changes to permission checks. Known wrong results 
 
 ### Distribution
 
-[Build from source](docs/install.md) or use a release archive when published. The targets are Linux with glibc and macOS, each on x86_64 and ARM64. The binaries are unsigned. There are no binaries for Windows or musl. This preview has no npm or Homebrew distribution. There is no comparison with other tools yet.
+[Build from source](docs/install.md) or use a release archive when published. The targets are Linux with glibc 2.34 or newer and macOS, each on x86_64 and ARM64. The binaries are unsigned. There are no binaries for Windows or musl. This preview has no npm or Homebrew distribution. There is no comparison with other tools yet.

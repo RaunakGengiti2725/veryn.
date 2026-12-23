@@ -66,6 +66,10 @@ After posting, the check fails exactly when `veryn diff` exits 3. Exit 0
 passes. Other diff errors stop the job before posting. Pull requests from
 forks get a read-only token, so posting fails there.
 
+If a run stops before posting, the previous comment stays unchanged. It
+may describe an older commit, and the comment does not say which one.
+Check the job result for the pull request’s current commit.
+
 By default, the action uploads `veryn-map.html` as the `veryn-map` artifact
 for seven days and links it from the comment. Set `map: "false"` under
 `with:` to skip generating and uploading the map. The action accepts only
