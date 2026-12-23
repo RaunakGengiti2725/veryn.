@@ -422,8 +422,21 @@ fn doc_flags_match_cli() {
             .output()
             .unwrap();
         assert!(out.status.success() && out.stderr.is_empty() && !out.stdout.is_empty());
+        if option == "--help" {
+            let short = cli(std::str::from_utf8(&out.stdout).unwrap());
+            assert_eq!(
+                short.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["open", "setup", "why"]
+            );
+            for (cmd, options) in short {
+                assert_eq!(options, entry(&[], &[]));
+                assert!(documented.insert(cmd, options).is_none());
+            }
+        }
         documented.entry(option.into()).or_default();
     }
+    // banner() executed help all.
+    assert!(documented.insert("help".into(), entry(&[], &[])).is_none());
     // A policy-free folder outside Git gives the agent an incomplete result.
     let project = TempDir::new("agent");
     fs::write(project.0.join("one.ts"), "export const one = 1;").unwrap();
@@ -729,4 +742,23 @@ veryn --versoin
         "undocumented flag --pretty".to_string(),
     ];
     assert_eq!(errors, expected_errors);
+}
+
+#[test]
+fn short_form_typos_and_unlisted_flags_are_rejected() {
+    let tmp = TempDir::new("short-forms");
+    fs::write(
+        tmp.0.join("commands.md"),
+        "```sh\nveryn opne\nveryn open --force\n```\n",
+    )
+    .unwrap();
+    let (_, cmds, errors) = check(&tmp.0, &cli("  veryn open     Open the last map"));
+    assert_eq!(cmds, 2);
+    assert_eq!(
+        errors,
+        [
+            "commands.md:2: veryn opne: unknown subcommand",
+            "commands.md:3: veryn open: unknown flag --force"
+        ]
+    );
 }
