@@ -5,7 +5,10 @@ fn sample() -> Value {
     let side = json!({"policy_present":true,"complete":true,"incomplete":[]});
     let proof = json!({"state":"EstablishedUnderModel"});
     json!({
-        "graph":{"counts":{"files_changed":4},"nodes":[],"edges":[]},
+        "base":{"label":"main"},"git_changes":[],"guard":[],
+        "http":{"base":{"coverage":{"not_scanned":{}}},"head":{"coverage":{"not_scanned":{}}}},
+        "rpc":{"base":{"coverage":{"not_scanned":{}}},"head":{"coverage":{"not_scanned":{}}}},
+        "graph":{"counts":{"files_changed":4,"imports_unknown":0,"files_imports_not_read":0},"nodes":[],"edges":[]},
         "diff":{"complete":true,"policy_changed":false,"comparable":true,"base":side,"head":side,
             "entries":[{"class":"unchanged","attention":false,"base":proof,"head":proof}]},
         "impacted":7,"issues":[],"not_checked":{},"clean":true,
@@ -88,7 +91,7 @@ fn incomplete_with_zero_counters_is_not_reported_as_clean() {
     let mut v = sample();
     assert_eq!(
         show(&v),
-        "veryn. 4 files changed, nothing to flag in what was checked"
+        "veryn. 4 files changed on this branch, nothing to flag in what was checked"
     );
     v["clean"] = json!(false);
     assert!(show(&v).contains("not everything could be checked"));
@@ -97,7 +100,7 @@ fn incomplete_with_zero_counters_is_not_reported_as_clean() {
     v["skipped"] = json!(4);
     assert_eq!(
         show(&v),
-        "veryn. 4 files changed, nothing to flag in what was checked (7 open points)"
+        "veryn. 4 files changed on this branch, nothing to flag in what was checked (7 open points)"
     );
 }
 
@@ -300,7 +303,10 @@ fn a_stopped_graph_never_claims_zero_dependents() {
             out.contains("file dependencies not checked") && out.contains("time limit"),
             "{out}"
         );
-        assert_eq!(out.contains("2 files changed"), n == 2);
+        assert_eq!(
+            out.contains("at least 2 files changed since your last commit"),
+            n == 2
+        );
     }
 }
 
@@ -406,7 +412,7 @@ fn no_changes_keeps_the_open_point_count() {
     v["graph"]["counts"]["files_changed"] = json!(0);
     v["clean"] = json!(false);
     v["unknown"] = json!(1);
-    assert_eq!(show(&v), "veryn. no changes (1 open point)");
+    assert_eq!(show(&v), "veryn. no changes on this branch (1 open point)");
 }
 
 #[test]
@@ -458,16 +464,325 @@ fn why_explains_each_source_once_and_groups_repeated_notes() {
 fn no_changes_keeps_each_fact_on_its_own_line() {
     let mut v = sample();
     v["graph"]["counts"]["files_changed"] = json!(0);
-    assert_eq!(show(&v), "veryn. no changes");
+    assert_eq!(show(&v), "veryn. no changes on this branch");
     v["clean"] = json!(false);
     v["diff"]["complete"] = json!(false);
     assert_eq!(
         show(&v).lines().collect::<Vec<_>>(),
         [
-            "veryn. no changes",
+            "veryn. no changes on this branch",
             "  ✓ 1 permission check still in place",
             "  ? not everything could be checked (veryn why)",
             "  map  .git/veryn/map.html   (veryn open)",
         ]
     );
+}
+
+#[test]
+fn the_title_names_the_comparison_even_when_there_is_only_one_line() {
+    for (label, suffix) in [
+        ("HEAD", "since your last commit"),
+        ("main", "on this branch"),
+        ("origin/HEAD", "on this branch"),
+        ("common ancestor with main", "on this branch"),
+    ] {
+        let mut v = sample();
+        v["base"]["label"] = json!(label);
+        assert_eq!(
+            show(&v),
+            format!("veryn. 4 files changed {suffix}, nothing to flag in what was checked")
+        );
+        v["graph"]["counts"]["files_changed"] = json!(1);
+        v["clean"] = json!(false);
+        assert!(show(&v).starts_with(&format!("veryn. 1 file changed {suffix}, ")));
+        v["git_changes"] = json!([{"path":"a.ts"}]);
+        v["timeout_stage"] = json!("graph");
+        assert!(show(&v).starts_with(&format!("veryn. at least 1 file changed {suffix}\n")));
+    }
+}
+
+#[test]
+fn the_dependent_count_distinguishes_zero_from_unknown() {
+    for (changed, subject, object) in [(1, "1 file", "it"), (2, "2 files", "them")] {
+        for (n, partial, words) in [
+            (0, false, "no file found that depends on"),
+            (0, true, "could not tell which files depend on"),
+            (1, false, "1 file depends on"),
+            (1, true, "at least 1 file depends on"),
+            (2, false, "2 files depend on"),
+            (2, true, "at least 2 files depend on"),
+        ] {
+            let mut v = sample();
+            v["graph"]["counts"]["files_changed"] = json!(changed);
+            v["impacted"] = json!(n);
+            v["importers_incomplete"] = json!(partial);
+            v["clean"] = json!(false);
+            v["diff"] = Value::Null;
+            let out = show(&v);
+            assert_eq!(
+                out.lines().next().unwrap(),
+                format!("veryn. {subject} changed on this branch, {words} {object}")
+            );
+        }
+    }
+}
+
+#[test]
+fn unread_importers_can_be_outside_the_graph_counts() {
+    let mut v = sample();
+    v["clean"] = json!(false);
+    v["skipped"] = json!(2);
+    v["http"]["head"]["coverage"]["not_scanned"]["vue"] = json!(1);
+    assert_eq!(
+        show(&v),
+        "veryn. 4 files changed on this branch, nothing to flag in what was checked (2 open points)"
+    );
+    v["http"]["head"]["coverage"]["not_scanned"] = json!({});
+    v["diff"] = Value::Null;
+    let mut undocumented = v.clone();
+    undocumented["http"] = Value::Null;
+    undocumented["rpc"] = Value::Null;
+    assert!(show(&undocumented).contains("at least 7 files depend on them"));
+    for key in ["imports_unknown", "files_imports_not_read"] {
+        let mut gap = v.clone();
+        gap["graph"]["counts"][key] = json!(1);
+        assert!(
+            show(&gap).contains("at least 7 files depend on them"),
+            "{key}"
+        );
+    }
+    for scan in ["http", "rpc"] {
+        for side in ["base", "head"] {
+            for lang in ["vue", "svelte", "astro", "sql"] {
+                let mut gap = v.clone();
+                gap[scan][side]["coverage"]["not_scanned"][lang] = json!(1);
+                assert_eq!(
+                    show(&gap).contains("at least 7 files depend on them"),
+                    lang != "sql",
+                    "{scan} {side} {lang}"
+                );
+            }
+        }
+    }
+    for (reason, path, partial) in [
+        ("generated", "views/Page.vue", true),
+        ("minified", "views/app.min.svelte", true),
+        ("excluded_dir", "dist/a.astro", true),
+        ("binary", "logo.png", false),
+        ("lockfile", "yarn.lock", false),
+    ] {
+        v["guard"] = json!([{"path":path,"reason":reason}]);
+        assert_eq!(
+            show(&v).contains("at least 7 files depend on them"),
+            partial,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn no_changes_requires_an_empty_git_list_and_an_empty_graph() {
+    let mut v = sample();
+    v["base"]["label"] = json!("HEAD");
+    v["graph"]["counts"]["files_changed"] = json!(0);
+    for clean in [true, false] {
+        v["clean"] = json!(clean);
+        v["git_changes"] = json!([]);
+        assert!(show(&v).starts_with("veryn. no changes since your last commit"));
+        v["guard"] = json!([{"path":"package-lock.json","reason":"too_large"}]);
+        v["git_changes"] = json!([{"path":"package-lock.json","status":"M"}]);
+        let out = show(&v);
+        assert!(
+            out.starts_with("veryn. 1 file changed since your last commit, not read"),
+            "{out}"
+        );
+        assert!(!out.contains("nothing to flag"));
+        v["git_changes"] = json!([{"path":"package-lock.json"},{"path":"run.sh"}]);
+        assert!(show(&v).starts_with("veryn. 2 files changed since your last commit, not read"));
+        v["git_changes"] = Value::Null;
+        assert!(!show(&v).contains("no changes"));
+        assert!(!show(&v).contains("0 files"));
+    }
+}
+
+#[test]
+fn deleted_imports_require_matching_evidence() {
+    let mut v = sample();
+    v["clean"] = json!(false);
+    v["unknown"] = json!(1);
+    v["graph"]["counts"]["imports_unknown"] = json!(1);
+    v["graph"]["nodes"] = json!([
+        {"id":"a","path":"old.ts","change":"deleted"},
+        {"id":"b","path":"src/use.ts","change":"none"}
+    ]);
+    v["graph"]["edges"] = json!([{"from":"b","to":"a","kind":"import","side":"base","line":1}]);
+    v["graph"]["unknown"] =
+        json!([{"path":"b","line":1,"side":"head","reason":"unresolved_import"}]);
+    let warning = "1 file still imports a deleted or moved file \"src/use.ts:1\" (veryn why)";
+    let out = show(&v);
+    assert!(
+        out.contains(warning) && !out.contains("nothing to flag"),
+        "{out}"
+    );
+    assert!(why(&v).contains("src/use.ts:1"));
+    for (key, val) in [
+        ("/graph/nodes/0/change", json!("modified")),
+        ("/graph/nodes/1/change", json!("modified")),
+        ("/graph/edges/0/to", json!("b")),
+        ("/graph/edges/0/side", json!("both")),
+        ("/graph/unknown/0/side", json!("base")),
+        ("/graph/unknown/0/reason", json!("dynamic_import")),
+        ("/graph/unknown/0/path", json!("other")),
+        ("/graph/unknown/0/line", json!(2)),
+    ] {
+        let mut other = v.clone();
+        *other.pointer_mut(key).unwrap() = val;
+        assert!(!show(&other).contains("still imports"), "{key}");
+        assert!(!why(&other).contains("still imports"), "{key}");
+    }
+    v["issues"] = json!([{"kind":"lost","at":"a.ts:5"}]);
+    v["diff"]["entries"] =
+        json!([{"class":"lost","attention":true,"head":{"state":"StaticCandidate"}}]);
+    v["already_unmatched"] = json!(1);
+    let out = show(&v);
+    assert_eq!(out.lines().count(), 5, "{out}");
+    assert!(out.find("no longer holds").unwrap() < out.find(warning).unwrap());
+    for word in [
+        "1 call had no matching route",
+        "? ",
+        "1 open point",
+        "veryn open",
+    ] {
+        assert!(out.contains(word), "{out}");
+    }
+}
+
+#[test]
+fn a_move_or_module_passage_needs_the_same_unresolved_line() {
+    for (change, kind) in [("renamed", "import"), ("deleted", "passage")] {
+        let mut v = sample();
+        v["clean"] = json!(false);
+        v["unknown"] = json!(1);
+        v["graph"]["nodes"] = json!([
+            {"id":"a","path":"new.ts","old_path":"old.ts","change":change},
+            {"id":"b","path":"src/use.ts","change":"none"}
+        ]);
+        v["graph"]["edges"] = json!([{"from":"b","to":"a","kind":kind,"side":"base","line":4}]);
+        for line in [3, 4] {
+            v["graph"]["unknown"] =
+                json!([{"path":"b","line":line,"side":"head","reason":"unresolved_import"}]);
+            for out in [show(&v), why(&v)] {
+                assert_eq!(
+                    out.contains(r#"still imports a deleted or moved file "src/use.ts:4""#),
+                    line == 4,
+                    "{out}"
+                );
+            }
+        }
+        v["graph"]["unknown"] = json!([]);
+        assert!(!show(&v).contains("still imports"));
+    }
+}
+
+#[test]
+fn a_rename_counts_once_with_or_without_an_importer_edit() {
+    for updated in [false, true] {
+        let mut v = sample();
+        let n = if updated { 2 } else { 1 };
+        v["graph"]["counts"]["files_changed"] = json!(n);
+        v["graph"]["nodes"] = json!([
+            {"hop":0,"path":"src/new.ts","old_path":"src/old.ts","change":"renamed"},
+            {"hop":if updated {0} else {1},"path":"src/uses.ts","change":if updated {"modified"} else {"none"}}
+        ]);
+        v["git_changes"] = json!([{"path":"src/old.ts","status":"D"}]);
+        if updated {
+            v["git_changes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"path":"src/uses.ts","status":"M"}));
+        }
+        let title = if updated {
+            "veryn. 2 files changed on this branch"
+        } else {
+            "veryn. 1 file changed on this branch"
+        };
+        let out = show(&v);
+        assert_eq!(out, format!("{title}, nothing to flag in what was checked"));
+        v["clean"] = json!(false);
+        assert!(show(&v).starts_with(&format!(
+            "{title}, 7 files depend on {}",
+            if updated { "them" } else { "it" }
+        )));
+    }
+}
+
+#[test]
+fn git_mode_changes_add_to_the_title_but_only_a_matching_guard_means_unread() {
+    let mut v = sample();
+    v["base"]["label"] = json!("HEAD");
+    v["graph"]["counts"]["files_changed"] = json!(1);
+    v["graph"]["nodes"] = json!([{"path":"a.ts","hop":0},{"path":"run.sh","hop":1}]);
+    v["git_changes"] = json!([{"path":"run.sh","status":"M"},{"path":"a.ts","status":"M"}]);
+    assert_eq!(
+        show(&v),
+        "veryn. 2 files changed since your last commit, nothing to flag in what was checked"
+    );
+    v["clean"] = json!(false);
+    assert!(
+        show(&v)
+            .starts_with("veryn. 2 files changed since your last commit, 7 files depend on them")
+    );
+    v["graph"]["nodes"] = json!([]);
+    v["graph"]["counts"]["files_changed"] = json!(0);
+    v["git_changes"] = json!([{"path":"run.sh","status":"M"}]);
+    v["guard"] = json!([{"path":"other.png","reason":"binary"}]);
+    for clean in [false, true] {
+        v["clean"] = json!(clean);
+        let out = show(&v);
+        assert!(
+            out.starts_with(
+                "veryn. 1 file changed since your last commit, no change of text found"
+            ),
+            "{out}"
+        );
+        assert!(
+            !out.contains("not read") && !out.contains("nothing to flag"),
+            "{out}"
+        );
+    }
+    v["guard"] = json!([{"path":"run.sh","reason":"not_compared"}]);
+    assert!(show(&v).starts_with("veryn. 1 file changed since your last commit, not read"));
+}
+
+#[test]
+fn a_capped_graph_does_not_count_omitted_paths_twice() {
+    let mut v = sample();
+    let limit = veryn_lang::graph::MAX_CHANGED_FILES;
+    let nodes: Vec<_> = (0..limit)
+        .map(|i| json!({"path":format!("src/{i}.ts"),"hop":0}))
+        .collect();
+    v["graph"]["nodes"] = json!(nodes);
+    v["graph"]["counts"]["files_changed"] = json!(limit);
+    v["git_changes"] = json!([{"path":"src/0.ts"},{"path":"run.sh"}]);
+    assert_eq!(
+        show(&v),
+        format!(
+            "veryn. {} files changed on this branch, nothing to flag in what was checked",
+            limit + 1
+        )
+    );
+    v["graph"]["counts"]["files_changed"] = json!(limit + 1);
+    v["graph"]["unknown"] = json!([{"path":"run.sh","reason":"limit","side":"both"}]);
+    v["unknown"] = json!(1);
+    v["clean"] = json!(false);
+    let prefix = format!(
+        "veryn. at least {} files changed on this branch, ",
+        limit + 1
+    );
+    assert_eq!(
+        show(&v),
+        format!("{prefix}nothing to flag in what was checked (1 open point)")
+    );
+    v["diff"] = Value::Null;
+    assert!(show(&v).starts_with(&prefix));
 }

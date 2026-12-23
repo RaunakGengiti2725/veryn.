@@ -1,15 +1,18 @@
 //! Read Git objects without a checkout, content filters or archive attributes.
 //! The index and working files are separate inputs even for partially staged edits.
+mod settle;
+
 use super::guard;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     fs,
     io::{self, BufRead, BufReader, Write},
     path::{Component, Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::Arc,
 };
-use veryn_core::id::ContentDigest;
+use veryn_core::{id::ContentDigest, snapshot::CapturedPath};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -17,6 +20,8 @@ fn git(root: &Path) -> Command {
     let mut c = Command::new("git");
     c.current_dir(root)
         .args(["-c", "core.fsmonitor=false"])
+        // With a replace ref an object id would stand for other content.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_ALLOW_PROTOCOL", "")
@@ -38,19 +43,138 @@ pub(super) fn read(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+/// Runs a command that reads a list. A second thread writes it, because the
+/// answers can fill their pipe before the list has ended.
+fn feed(command: &mut Command, list: impl Iterator<Item = Vec<u8>> + Send) -> io::Result<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let out = std::thread::scope(|s| {
+        let task = s.spawn(move || -> io::Result<()> {
+            for line in list {
+                input.write_all(&line)?;
+            }
+            Ok(())
+        });
+        let output = child.wait_with_output()?;
+        task.join()
+            .map_err(|_| io::Error::other("the list was not written"))??;
+        Ok::<_, io::Error>(output)
+    })?;
+    if !out.status.success() {
+        return Err(io::Error::other("the command failed"));
+    }
+    Ok(out.stdout)
+}
+
+/// The filter programs of every configuration scope, all switched off. A filter
+/// is any command that a project or a home directory names, and most Git calls
+/// that look at a working file would run it.
+#[derive(Default)]
+pub(super) struct Filters {
+    off: Vec<OsString>,
+    // Drivers with a program for the direction from the disk to the object.
+    programs: BTreeSet<Vec<u8>>,
+}
+
+impl Filters {
+    fn read(root: &Path) -> Result<Self> {
+        let out = git(root)
+            .args(["config", "-z", "--get-regexp", r"^filter\."])
+            .output()
+            .map_err(|_| "could not run git")?;
+        match (out.status.code(), out.stdout.is_empty()) {
+            (Some(0), false) => Self::parse(&out.stdout),
+            // No scope configures a filter.
+            (Some(1), true) => Ok(Self::default()),
+            _ => Err("cannot read the Git configuration".into()),
+        }
+    }
+
+    fn parse(entries: &[u8]) -> Result<Self> {
+        let mut drivers = BTreeMap::<&[u8], [bool; 2]>::new();
+        for entry in entries.split(|&b| b == 0) {
+            let mut lines = entry.splitn(2, |&b| b == b'\n');
+            let key = lines.next().unwrap_or_default();
+            let value = lines.next().unwrap_or_default();
+            // A key without a driver name configures nothing.
+            let Some(rest) = key.strip_prefix(b"filter.") else {
+                continue;
+            };
+            let Some(dot) = rest.iter().rposition(|&b| b == b'.') else {
+                continue;
+            };
+            let programs = drivers.entry(&rest[..dot]).or_default();
+            // The last value counts, and an empty one names no program.
+            match &rest[dot + 1..] {
+                b"clean" => programs[0] = !value.is_empty(),
+                b"process" => programs[1] = !value.is_empty(),
+                _ => {}
+            }
+        }
+        let mut filters = Self::default();
+        for (name, programs) in drivers {
+            for (key, value, variable) in [
+                ("clean", "", "VERYN_FILTER_OFF"),
+                ("smudge", "", "VERYN_FILTER_OFF"),
+                ("process", "", "VERYN_FILTER_OFF"),
+                ("required", "false", "VERYN_FILTER_OPTIONAL"),
+            ] {
+                let mut setting = OsString::from("filter.");
+                setting.push(os(name)?);
+                setting.push(format!(".{key}="));
+                if name.contains(&b'=') {
+                    // -c would end the name at its first equals sign.
+                    let mut option = OsString::from("--config-env=");
+                    option.push(setting);
+                    option.push(variable);
+                    filters.off.push(option);
+                } else {
+                    setting.push(value);
+                    filters.off.extend(["-c".into(), setting]);
+                }
+            }
+            if programs.contains(&true) {
+                filters.programs.insert(name.to_vec());
+            }
+        }
+        Ok(filters)
+    }
+
+    /// Every call that looks at a working file starts here. An edit can keep the
+    /// size and the time of a file, so the change time has to count, whatever
+    /// the configuration says.
+    fn git(&self, root: &Path) -> Command {
+        let mut command = git(root);
+        command
+            .args(["-c", "core.trustctime=true", "-c", "core.checkStat=default"])
+            .args(&self.off)
+            .env("VERYN_FILTER_OFF", "")
+            .env("VERYN_FILTER_OPTIONAL", "false");
+        command
+    }
+}
+
 fn text(data: &[u8]) -> Result<&str> {
     std::str::from_utf8(data).map_err(|_| "Git reported a non-UTF-8 path".into())
 }
 
-fn path(data: &[u8]) -> Result<PathBuf> {
+fn os(data: &[u8]) -> Result<&OsStr> {
     #[cfg(unix)]
-    let p = {
+    {
         use std::os::unix::ffi::OsStrExt;
-        Path::new(std::ffi::OsStr::from_bytes(data))
-    };
+        Ok(OsStr::from_bytes(data))
+    }
     #[cfg(not(unix))]
-    let p = Path::new(text(data)?);
-    if p.as_os_str().is_empty() || !p.components().all(|c|matches!(c,Component::Normal(name) if !name.eq_ignore_ascii_case(std::ffi::OsStr::new(".git")))) {
+    text(data).map(OsStr::new)
+}
+
+fn path(data: &[u8]) -> Result<PathBuf> {
+    let p = Path::new(os(data)?);
+    if p.as_os_str().is_empty() || !p.components().all(|c|matches!(c,Component::Normal(name) if !name.eq_ignore_ascii_case(OsStr::new(".git")))) {
         return Err("invalid repository path".into());
     }
     Ok(p.into())
@@ -77,18 +201,32 @@ pub(super) struct Pair {
     pub changes: Option<BTreeMap<PathBuf, String>>,
 }
 
+/// The reason in `guards` for a working file of which nobody knows whether it
+/// still holds what Git recorded.
+const OPEN: &str = "not_compared";
+
 impl Pair {
     fn guard(&mut self, attrs: &guard::Attributes) {
         guard::apply(&mut self.base, "base", attrs, &mut self.guards);
         guard::apply(&mut self.head, "head", attrs, &mut self.guards);
     }
 
+    fn guard_open(&mut self, open: &BTreeSet<PathBuf>) {
+        self.guards.extend(open.iter().map(|path| {
+            let name = CapturedPath::from_bytes(path.as_os_str().as_encoded_bytes());
+            serde_json::json!({"side":"head","path":name.as_str(),"reason":OPEN})
+        }));
+    }
+
     pub fn skipped(&self) -> u64 {
-        self.base
-            .iter()
-            .chain(&self.head)
-            .filter(|(name, f)| !matches!(f, File::Bytes(_)) || invalid(name))
-            .count() as u64
+        let unread = |name: &Path, f: &File| !matches!(f, File::Bytes(_)) || invalid(name);
+        let sides = self.base.iter().chain(&self.head);
+        // An open file with readable bytes is on neither side of that count.
+        let open = self.guards.iter().filter(|row| {
+            let name = Path::new(row["path"].as_str().unwrap_or_default());
+            row["reason"] == OPEN && self.head.get(name).is_some_and(|f| !unread(name, f))
+        });
+        (sides.filter(|(name, f)| unread(name, f)).count() + open.count()) as u64
     }
 }
 
@@ -176,6 +314,22 @@ pub(super) fn directories(base: &Path, head: &Path) -> Result<Pair> {
 struct Object {
     mode: String,
     id: String,
+    // The tag of `git ls-files -v`, a blank for an object of a tree.
+    tag: u8,
+}
+
+impl Object {
+    fn submodule(&self) -> bool {
+        self.mode == "160000"
+    }
+    /// Left out by a sparse checkout.
+    fn sparse(&self) -> bool {
+        self.tag.eq_ignore_ascii_case(&b'S')
+    }
+    /// Git was told not to look at the working file.
+    fn unwatched(&self) -> bool {
+        self.tag != b'H'
+    }
 }
 type Listing = BTreeMap<PathBuf, Object>;
 
@@ -187,22 +341,29 @@ fn listing(bytes: &[u8], index: bool) -> Result<Listing> {
             .position(|&c| c == b'\t')
             .ok_or("invalid Git listing")?;
         let fields: Vec<_> = text(&row[..tab])?.split_whitespace().collect();
-        let [mode, a, b] = fields.as_slice() else {
-            return Err("invalid Git entry".into());
+        let (tag, mode, id) = match (index, fields.as_slice()) {
+            (true, [_, _, _, stage]) if *stage != "0" => {
+                return Err("unmerged index; resolve conflicts before checking".into());
+            }
+            (true, [tag, mode, id, _]) => (tag.as_bytes()[0], mode, id),
+            (false, [mode, _, id]) => (b' ', mode, id),
+            _ => return Err("invalid Git entry".into()),
         };
-        if index && *b != "0" {
-            return Err("unmerged index; resolve conflicts before checking".into());
-        }
-        let id = if index { a } else { b };
         tree.insert(
             path(&row[tab + 1..])?,
             Object {
                 mode: mode.to_string(),
                 id: id.to_string(),
+                tag,
             },
         );
     }
     Ok(tree)
+}
+
+/// Known by its object id, not by content that nobody reads.
+fn unread(reason: &'static str, id: &str) -> File {
+    File::Guarded(reason, Some(ContentDigest::of_bytes(id.as_bytes())))
 }
 
 fn blob(input: &mut impl Write, output: &mut impl BufRead, obj: &Object) -> io::Result<File> {
@@ -273,21 +434,22 @@ impl Batch {
             output,
         })
     }
-    fn objects(&mut self, tree: Listing) -> Result<Files> {
-        tree.into_iter()
-            .map(|(name, obj)| {
-                // Only immutable Git objects can be reused. A clean index
-                // alone cannot establish the contents of a working file.
-                let key = (obj.mode.clone(), obj.id.clone());
-                if let Some(file) = self.seen.get(&key) {
-                    return Ok((name, file.clone()));
-                }
-                let file = blob(&mut self.input, &mut self.output, &obj)?;
-                self.seen.insert(key, file.clone());
-                Ok((name, file))
-            })
-            .collect::<io::Result<Files>>()
-            .map_err(|_| "invalid Git object stream".into())
+    fn objects(&mut self, tree: &Listing) -> Result<Files> {
+        tree.iter()
+            .map(|(name, obj)| Ok((name.clone(), self.object(obj)?)))
+            .collect()
+    }
+    fn object(&mut self, obj: &Object) -> Result<File> {
+        // Only immutable Git objects can be reused. A clean index
+        // alone cannot establish the contents of a working file.
+        let key = (obj.mode.clone(), obj.id.clone());
+        if let Some(file) = self.seen.get(&key) {
+            return Ok(file.clone());
+        }
+        let file = blob(&mut self.input, &mut self.output, obj)
+            .map_err(|_| "invalid Git object stream")?;
+        self.seen.insert(key, file.clone());
+        Ok(file)
     }
     fn close(mut self) -> Result<()> {
         drop(self.input);
@@ -300,11 +462,10 @@ impl Batch {
     }
 }
 
-fn committed(
-    root: &Path,
-    reference: &str,
-    batch: &mut Batch,
-) -> Result<(Files, Option<String>, String)> {
+/// The files of a tree, its commit and its id.
+type Snapshot = (Files, Option<String>, String);
+
+fn committed(root: &Path, reference: &str, batch: &mut Batch) -> Result<(Listing, Snapshot)> {
     // Resolve once. Both the listing and the reported commit use that object.
     let raw = read(
         root,
@@ -314,21 +475,46 @@ fn committed(
             "--end-of-options",
             &format!("{reference}^{{}}"),
         ],
-    )?;
+    )
+    .map_err(|error| match reference {
+        "HEAD" => without_commit(root).into(),
+        _ => error,
+    })?;
     let id = text(&raw)?.trim();
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("invalid object id".into());
     }
     let commit = (read(root, &["cat-file", "-t", id])? == b"commit\n").then(|| id.to_owned());
     let tree = listing(&read(root, &["ls-tree", "-rz", id])?, false)?;
-    Ok((batch.objects(tree)?, commit, id.to_owned()))
+    let files = batch.objects(&tree)?;
+    Ok((tree, (files, commit, id.to_owned())))
+}
+
+/// HEAD could not be resolved. A branch without a commit is no damage: it has
+/// a name, and no ref of that name exists, not even a broken one.
+fn without_commit(root: &Path) -> &'static str {
+    let unborn = || {
+        let branch = read(root, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+        let branch = text(&branch).ok()?.trim_end();
+        let refs = git(root)
+            .args(["for-each-ref", "--format=%(refname)", branch])
+            .output()
+            .ok()?;
+        let listed = text(&refs.stdout).ok()?.lines().any(|name| name == branch);
+        Some(refs.status.success() && refs.stderr.is_empty() && !listed)
+    };
+    if unborn() == Some(true) {
+        "no commit yet"
+    } else {
+        "HEAD does not name a readable commit; git fsck shows the damage"
+    }
 }
 
 fn index(root: &Path) -> Result<Listing> {
-    listing(&read(root, &["ls-files", "--stage", "-z"])?, true)
+    listing(&read(root, &["ls-files", "-v", "--stage", "-z"])?, true)
 }
 
-fn local(root: &Path) -> Result<Files> {
+fn local(root: &Path) -> Result<(Listing, Files)> {
     let index = index(root)?;
     // With symlink support disabled, Git writes the target into a regular
     // file. Only the tracked link mode permits interpreting bytes this way.
@@ -356,16 +542,16 @@ fn local(root: &Path) -> Result<Files> {
         .collect::<Result<Vec<_>>>()?;
     let mut files = working_files(root, &paths)?;
     if placeholders {
-        for (name, obj) in index {
+        for (name, obj) in &index {
             if obj.mode == "120000"
-                && let Some(item) = files.get_mut(&name)
+                && let Some(item) = files.get_mut(name)
                 && let File::Bytes(bytes) = item
             {
                 *item = File::Link(bytes.to_vec());
             }
         }
     }
-    Ok(files)
+    Ok((index, files))
 }
 
 // A status bit can hide an edit. Read the working bytes even for paths
@@ -417,6 +603,100 @@ fn default_base(root: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
+fn toplevel() -> Result<Vec<u8>> {
+    let out = git(Path::new("."))
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => "Git is not installed or not on the PATH",
+            _ => "could not run git",
+        })?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    // Git names this setting in every language when another user is the owner.
+    let owner = b"safe.directory";
+    Err(if out.stderr.windows(owner.len()).any(|w| w == owner) {
+        "Git refuses this repository because another user owns it; git status shows how to allow it"
+    } else {
+        "Git cannot read this repository; git status shows the reason"
+    }
+    .into())
+}
+
+/// Is there a `.git` here or above, as far up as Git itself would look?
+fn repository_above() -> bool {
+    let Ok(here) = std::env::current_dir().and_then(|dir| dir.canonicalize()) else {
+        return false;
+    };
+    let ceilings = std::env::var_os("GIT_CEILING_DIRECTORIES").map_or(vec![], |list| {
+        std::env::split_paths(&list)
+            .filter_map(|dir| dir.canonicalize().ok())
+            .collect()
+    });
+    here.ancestors()
+        .enumerate()
+        .take_while(|(up, dir)| *up == 0 || !ceilings.iter().any(|c| c == dir))
+        .any(|(_, dir)| dir.join(".git").symlink_metadata().is_ok())
+}
+
+// A difference in an open path is no edit that anybody could name. It must not
+// keep HEAD as the base, because that would hide the commits of the branch.
+fn edited(base: &Files, head: &Files, open: &BTreeSet<PathBuf>) -> bool {
+    base != head
+        && base
+            .keys()
+            .chain(head.keys())
+            .any(|name| base.get(name) != head.get(name) && !open.contains(name))
+}
+
+/// What the commits of a branch are compared with.
+struct Fork {
+    revision: String,
+    label: String,
+    /// The branch starts at the tip of the default branch.
+    tip: bool,
+}
+
+/// None if there is no default branch, or no single commit in common with it.
+fn fork(root: &Path, head: &str, merge_base: bool) -> Result<Option<Fork>> {
+    let Some(name) = default_base(root)? else {
+        return Ok(None);
+    };
+    let label = name
+        .strip_prefix("refs/remotes/")
+        .or_else(|| name.strip_prefix("refs/heads/"))
+        .unwrap_or(&name)
+        .to_owned();
+    if !merge_base {
+        return Ok(Some(Fork {
+            revision: name,
+            label,
+            tip: true,
+        }));
+    }
+    // Pin both tips once. An unrelated history, a shallow boundary or
+    // competing common ancestors cannot establish a unique baseline.
+    let tip = read(root, &["rev-parse", "--verify", "--end-of-options", &name])?;
+    let tip = text(&tip)?.trim();
+    let Ok(raw) = read(root, &["merge-base", "--all", head, tip]) else {
+        return Ok(None);
+    };
+    let common = text(&raw)?.trim();
+    if common.is_empty() || !common.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    Ok(Some(Fork {
+        revision: common.to_owned(),
+        label: if common == tip {
+            label
+        } else {
+            format!("common ancestor with {label}")
+        },
+        tip: common == tip,
+    }))
+}
+
 // None means the snapshots matched HEAD and no comparison ref was available.
 pub(super) fn prepare(
     dir: &Path,
@@ -424,25 +704,30 @@ pub(super) fn prepare(
     staged: bool,
     merge_base: bool,
 ) -> Result<Option<Pair>> {
-    let Ok(raw) = read(Path::new("."), &["rev-parse", "--show-toplevel"]) else {
-        if staged {
-            return Err("staging requires Git".into());
+    let raw = match toplevel() {
+        Ok(raw) => raw,
+        // A comparison of folders would hide that the history was not read.
+        Err(reason) if repository_above() => return Err(reason),
+        Err(_) => {
+            if staged {
+                return Err("staging requires Git".into());
+            }
+            let empty = dir.join("empty");
+            fs::create_dir(&empty).map_err(|_| "cannot prepare folder comparison")?;
+            let base = reference.map_or(empty.as_path(), Path::new);
+            if !base.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return Err("invalid base folder".into());
+            }
+            let pair = directories(base, Path::new("."))?;
+            return Ok(Some(pair));
         }
-        let empty = dir.join("empty");
-        fs::create_dir(&empty).map_err(|_| "cannot prepare folder comparison")?;
-        let base = reference.map_or(empty.as_path(), Path::new);
-        if !base.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err("invalid base folder".into());
-        }
-        let pair = directories(base, Path::new("."))?;
-        return Ok(Some(pair));
     };
     let root = Path::new(text(&raw)?.strip_suffix('\n').ok_or("invalid Git root")?);
     let mut label = reference.unwrap_or("HEAD").to_owned();
     let mut batch = Batch::open(root)?;
     let result = (|| -> Result<_> {
         let start = std::time::Instant::now();
-        let ((mut base, mut commit, mut id), head) = std::thread::scope(|scope| {
+        let ((mut base, mut commit, mut id), head, open, filters) = std::thread::scope(|scope| {
             // Working files do not need the Git object pipe. Only staged
             // comparisons share it, so the two snapshots can overlap.
             let working = (!staged).then(|| {
@@ -452,54 +737,47 @@ pub(super) fn prepare(
                     files
                 })
             });
-            let base = committed(root, &label, &mut batch)?;
+            let filters = scope.spawn(|| Filters::read(root));
+            let (tree, base) = committed(root, &label, &mut batch)?;
             super::phase("objects", start);
-            let head = match working {
-                Some(task) => task.join().map_err(|_| "working snapshot stopped")??,
-                None => batch.objects(index(root)?)?,
+            let filters = filters
+                .join()
+                .map_err(|_| "configuration reader stopped")??;
+            let (head, open) = match working {
+                Some(task) => {
+                    let (index, mut files) =
+                        task.join().map_err(|_| "working snapshot stopped")??;
+                    let base = settle::Base {
+                        files: &base.0,
+                        head: (label == "HEAD").then_some(tree),
+                    };
+                    let open =
+                        settle::settle(root, &filters, &mut batch, &index, base, &mut files)?;
+                    super::phase("settle", start);
+                    (files, open)
+                }
+                None => (batch.objects(&index(root)?)?, BTreeSet::new()),
             };
-            Ok::<_, String>((base, head))
+            Ok::<_, String>((base, head, open, filters))
         })?;
         let mut head_commit = None;
-        if reference.is_none()
-            && !staged
-            && base == head
-            && !head.values().any(|v| matches!(v, File::Unreadable(_)))
-        {
-            head_commit = commit.clone();
-            let Some(name) = default_base(root)? else {
-                return Ok(None);
-            };
-            label = name
-                .strip_prefix("refs/remotes/")
-                .or_else(|| name.strip_prefix("refs/heads/"))
-                .unwrap_or(&name)
-                .to_owned();
-            if merge_base {
-                // Pin both tips once. An unrelated history, a shallow boundary or
-                // competing common ancestors cannot establish a unique baseline.
-                let tip = read(root, &["rev-parse", "--verify", "--end-of-options", &name])?;
-                let tip = text(&tip)?.trim();
-                let Ok(raw) = read(root, &["merge-base", "--all", &id, tip]) else {
-                    return Ok(None);
-                };
-                let common = text(&raw)?.trim();
-                if common.is_empty() || !common.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Ok(None);
+        if reference.is_none() && !staged && !edited(&base, &head, &open) {
+            match fork(root, &id, merge_base)? {
+                Some(fork) => {
+                    // With an open path the head side need not be this commit.
+                    head_commit = commit.filter(|_| fork.tip && open.is_empty());
+                    label = fork.label;
+                    (_, (base, commit, id)) = committed(root, &fork.revision, &mut batch)?;
                 }
-                if common != tip {
-                    head_commit = None;
-                    label = format!("common ancestor with {label}");
-                }
-                (base, commit, id) = committed(root, common, &mut batch)?;
-            } else {
-                (base, commit, id) = committed(root, &name, &mut batch)?;
+                None if open.is_empty() => return Ok(None),
+                // An open path can be an edit. The last commit still shows it.
+                None => {}
             }
         }
-        Ok(Some((base, commit, id, head, head_commit)))
+        Ok(Some((base, commit, id, head, head_commit, open, filters)))
     })();
     let status = batch.close();
-    let Some((base, commit, id, mut head, head_commit)) = result? else {
+    let Some((base, commit, id, mut head, head_commit, open, filters)) = result? else {
         status?;
         return Ok(None);
     };
@@ -515,7 +793,7 @@ pub(super) fn prepare(
     let mut pair = Pair {
         guards: vec![],
         folders: false,
-        changes: changes(root, &id, staged),
+        changes: None,
         base,
         head,
         label,
@@ -526,54 +804,27 @@ pub(super) fn prepare(
             .symlink_metadata()
             .is_ok_and(|m| m.is_dir()),
     };
+    pair.changes = changes(root, &id, staged, &filters, &pair, &open);
     let attrs = attributes(root, &pair, staged)?;
     pair.guard(&attrs);
+    pair.guard_open(&open);
     Ok(Some(pair))
 }
 
 fn attributes(root: &Path, pair: &Pair, staged: bool) -> Result<guard::Attributes> {
-    let mut cmd = git(root);
-    cmd.args(["check-attr", "-z", "--stdin"]);
-    if staged {
-        cmd.arg("--cached");
-    }
-    let mut child = cmd
-        .args(["linguist-generated", "linguist-vendored"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "cannot start git check-attr")?;
-    let mut input = child.stdin.take().unwrap();
-    let out = std::thread::scope(|s| {
-        let task = s.spawn(move || -> io::Result<()> {
-            for name in pair
-                .base
-                .keys()
-                .chain(pair.head.keys().filter(|k| !pair.base.contains_key(*k)))
-            {
-                input.write_all(name.as_os_str().as_encoded_bytes())?;
-                input.write_all(&[0])?;
-            }
-            Ok(())
-        });
-        let output = child.wait_with_output()?;
-        task.join()
-            .map_err(|_| io::Error::other("attribute input failed"))??;
-        Ok::<_, io::Error>(output)
-    })
-    .map_err(|_| "cannot read Git attributes")?;
-    if !out.status.success() {
-        return Err("git check-attr failed".into());
-    }
+    let added = pair.head.keys().filter(|k| !pair.base.contains_key(*k));
+    let names = pair.base.keys().chain(added);
+    let rows = check_attr(
+        root,
+        names,
+        &["linguist-generated", "linguist-vendored"],
+        staged,
+    )?;
     let mut attrs = guard::Attributes::new();
-    let mut fields = out.stdout.split(|b| *b == 0);
-    while let Some(name) = fields.next().filter(|n| !n.is_empty()) {
-        let key = fields.next().ok_or("missing attribute name")?;
-        let value = fields.next().ok_or("missing attribute value")?;
-        if !matches!(value, b"unspecified" | b"unset" | b"false" | b"0") {
+    for (name, key, value) in rows {
+        if !matches!(value.as_slice(), b"unset" | b"false" | b"0") {
             attrs.insert(
-                path(name)?,
+                name,
                 if key == b"linguist-generated" {
                     "generated"
                 } else {
@@ -585,36 +836,78 @@ fn attributes(root: &Path, pair: &Pair, staged: bool) -> Result<guard::Attribute
     Ok(attrs)
 }
 
+type Attribute = (PathBuf, Vec<u8>, Vec<u8>);
+
+/// Name, attribute and value of every attribute that is specified.
+fn check_attr<'a>(
+    root: &Path,
+    names: impl Iterator<Item = &'a PathBuf> + Send,
+    keys: &[&str],
+    cached: bool,
+) -> Result<Vec<Attribute>> {
+    let mut command = git(root);
+    command.args(["check-attr", "-z", "--stdin"]);
+    if cached {
+        command.arg("--cached");
+    }
+    let list = names.map(|name| [name.as_os_str().as_encoded_bytes(), &[0]].concat());
+    let out = feed(command.args(keys), list).map_err(|_| "cannot read Git attributes")?;
+    let mut rows = Vec::new();
+    let mut fields = out.split(|b| *b == 0);
+    while let Some(name) = fields.next().filter(|n| !n.is_empty()) {
+        let key = fields.next().ok_or("missing attribute name")?;
+        let value = fields.next().ok_or("missing attribute value")?;
+        if value != b"unspecified" {
+            rows.push((path(name)?, key.to_vec(), value.to_vec()));
+        }
+    }
+    Ok(rows)
+}
+
 // Git knows the index and exact renames. The graph additionally sees untracked
 // files, unreadable entries, and ambiguous renames that Git paired arbitrarily.
-fn changes(root: &Path, id: &str, staged: bool) -> Option<BTreeMap<PathBuf, String>> {
-    let mut cmd = git(root);
-    cmd.args([
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=all",
-        "-z",
-        "--name-status",
-        "-M100%",
-    ]);
+fn changes(
+    root: &Path,
+    id: &str,
+    staged: bool,
+    filters: &Filters,
+    pair: &Pair,
+    open: &BTreeSet<PathBuf>,
+) -> Option<BTreeMap<PathBuf, String>> {
+    let mut cmd = filters.git(root);
     if staged {
-        cmd.arg("--staged");
+        cmd.args(["diff", "--staged", "--ignore-submodules=all"]);
+    } else {
+        // `git diff` would also write the index of the user and start the hook
+        // for that. The option beats every setting that hides a submodule.
+        cmd.args(["diff-index", "--ignore-submodules=dirty"]);
     }
+    cmd.args(["--no-ext-diff", "--no-textconv", "--raw", "-z", "-M100%"]);
     let out = cmd.arg(id).arg("--").output().ok()?;
     if !out.status.success() {
         return None;
     }
     let mut fields = out.stdout.split(|&c| c == 0);
     let mut changed = BTreeMap::new();
-    while let Some(code) = fields.next().filter(|s| !s.is_empty()) {
+    while let Some(row) = fields.next().filter(|s| !s.is_empty()) {
+        // :old-mode new-mode old-id new-id status
+        let row: Vec<_> = text(row).ok()?.strip_prefix(':')?.split(' ').collect();
+        let [old, new, _, _, code] = row.as_slice() else {
+            return None;
+        };
         let first = path(fields.next()?).ok()?;
-        let name = if code.starts_with(b"R") || code.starts_with(b"C") {
+        let name = if code.starts_with(['R', 'C']) {
             path(fields.next()?).ok()?
         } else {
             first
         };
-        changed.insert(name, text(code).ok()?.to_owned());
+        // Git also lists a file with a new time, or with other line ends in the
+        // index. The snapshots know the content, and only the row knows the mode.
+        let equal = pair.base.get(&name) == pair.head.get(&name);
+        if *code == "M" && old == new && equal && !open.contains(&name) {
+            continue;
+        }
+        changed.insert(name, code.to_string());
     }
     Some(changed)
 }
@@ -635,6 +928,9 @@ pub(super) fn hunks(
     };
     // Finish histogram cleanup inside the analysis budget, before overlays.
     let scratch = super::Temp(dir.join("hunks"));
+    // Read where the diff runs. A home directory can name filters as well, and
+    // so can a repository around the temporary directory.
+    let filters = std::cell::OnceCell::new();
     for node in nodes {
         if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
             break;
@@ -667,7 +963,11 @@ pub(super) fn hunks(
         if write("base", old).is_err() || write("head", new).is_err() {
             continue;
         }
-        let output = git(&scratch.0)
+        let Some(filters) = filters.get_or_init(|| Filters::read(&scratch.0).ok()) else {
+            return;
+        };
+        let output = filters
+            .git(&scratch.0)
             .args([
                 "diff",
                 "--no-index",

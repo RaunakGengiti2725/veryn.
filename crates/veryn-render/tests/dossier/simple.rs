@@ -7,7 +7,7 @@ fn plain(doc: &Value) -> String {
 
 #[test]
 fn simple_opens_the_three_lanes_without_a_click_or_a_script() {
-    let mut doc = graph();
+    let mut doc = scanned(graph());
     doc["clean"] = json!(true);
     doc["importers_incomplete"] = json!(false);
     let output = plain(&doc);
@@ -155,7 +155,7 @@ fn simple_says_when_zero_counts_leave_a_check_incomplete() {
 
 #[test]
 fn simple_checks_both_policies_and_only_counts_unchanged_checks() {
-    let mut doc = good();
+    let mut doc = scanned(good());
     doc["clean"] = json!(true);
     doc["importers_incomplete"] = json!(false);
     assert!(opening(&doc).contains("1 permission check still in place"));
@@ -540,7 +540,7 @@ fn simple_flags_incomplete_comparisons_beside_issues() {
 
 #[test]
 fn simple_explains_the_key_and_the_service_result() {
-    let mut doc = good();
+    let mut doc = scanned(good());
     doc["clean"] = json!(true);
     doc["importers_incomplete"] = json!(false);
     let front = opening(&doc);
@@ -563,4 +563,311 @@ fn simple_counts_only_unflagged_findings_as_prior() {
     let front = opening(&doc);
     assert!(front.contains("1 permission check already looked missing"));
     assert!(!front.contains("2 permission checks already looked missing"));
+}
+
+fn scanned(mut doc: Value) -> Value {
+    doc["importers_incomplete"] = json!(false);
+    for scan in ["http", "rpc"] {
+        for side in ["base", "head"] {
+            doc[scan][side]["coverage"] = json!({"not_scanned":{}});
+        }
+    }
+    doc
+}
+
+#[test]
+fn simple_distinguishes_unknown_dependents_from_none_found() {
+    for (make, exact, lower) in [
+        (
+            good as fn() -> Value,
+            "no file found that depends on it",
+            "could not tell which files depend on it",
+        ),
+        (
+            graph,
+            "1 file depends on it",
+            "at least 1 file depends on it",
+        ),
+    ] {
+        let mut doc = scanned(make());
+        doc["skipped"] = json!(2);
+        doc["guard"] = json!([{"path":"logo.png","reason":"binary"},{"path":"package-lock.json","reason":"lockfile"}]);
+        doc["http"]["head"]["coverage"]["not_scanned"] = json!({"sql":2,"astro":0});
+        assert!(opening(&doc).contains(&format!("1 file changed, {exact}")));
+        for side in ["base", "head"] {
+            for scan in ["http", "rpc"] {
+                for language in ["vue", "svelte", "astro"] {
+                    let mut gap = doc.clone();
+                    gap[scan][side]["coverage"]["not_scanned"][language] = json!(1);
+                    assert!(opening(&gap).contains(lower), "{scan} {side} {language}");
+                    assert!(!plain(&gap).contains("No importers found"));
+                }
+            }
+            let mut gap = doc.clone();
+            for scan in ["http", "rpc"] {
+                gap[scan][side]["coverage"] = Value::Null;
+            }
+            assert!(opening(&gap).contains(lower));
+        }
+        for name in ["imports_unknown", "files_imports_not_read"] {
+            let mut gap = doc.clone();
+            gap["graph"]["counts"][name] = json!(1);
+            assert!(opening(&gap).contains(lower));
+        }
+        for path in ["src/Card.Vue", "Page.svelte", "page.astro"] {
+            doc["guard"] = json!([{"path":path,"reason":"generated"}]);
+            assert!(opening(&doc).contains(lower));
+        }
+    }
+}
+
+#[test]
+fn simple_names_changes_even_when_the_graph_did_not_read_them() {
+    let mut doc = scanned(good());
+    doc["graph"]["nodes"] = json!([]);
+    doc["graph"]["counts"]["files_changed"] = json!(0);
+    doc["diff"]["entries"] = json!([]);
+    doc["git_changes"] = json!([]);
+    assert!(opening(&doc).contains("No changed files listed"));
+    doc["guard"] = json!([
+        {"path":"<large>.json","reason":"too_large"},
+        {"path":"vendor/project","reason":"not_read"}
+    ]);
+    doc["git_changes"] = json!([{"path":"<large>.json","status":"M"}]);
+    let output = plain(&doc);
+    assert!(output.contains("1 file changed, not read"));
+    assert!(output.contains("&lt;large&gt;.json"));
+    assert!(!output.contains("<large>"));
+    assert!(!output.contains("No changed files"));
+    assert!(!output.contains("No changes"));
+    doc["git_changes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":"vendor/project","status":"M"}));
+    assert!(opening(&doc).contains("2 files changed, not read"));
+    assert!(opening(&doc).contains("vendor/project"));
+}
+
+#[test]
+fn simple_counts_a_guarded_change_beside_a_read_file() {
+    let mut doc = scanned(good());
+    doc["git_changes"] = json!([{"path":"src/a.ts","status":"M"},{"path":"big.lock","status":"M"}]);
+    doc["guard"] = json!([{"path":"big.lock","side":"head","reason":"too_large"}]);
+    assert!(opening(&doc).contains("2 files changed"));
+    assert!(opening(&doc).contains("Changed but not read"));
+    assert!(opening(&doc).contains("big.lock"));
+    let mut node = doc["graph"]["nodes"][0].clone();
+    node["id"] = json!("big.lock");
+    node["path"] = json!("big.lock");
+    node["symbols_state"] = json!("not_supported");
+    doc["graph"]["nodes"].as_array_mut().unwrap().push(node);
+    doc["graph"]["counts"]["files_changed"] = json!(2);
+    assert!(opening(&doc).contains("2 files changed"));
+    assert!(opening(&doc).contains("big.lock"));
+    assert!(opening(&doc).contains("no file found that depends on them"));
+}
+
+#[test]
+fn simple_before_uses_only_recorded_base_results() {
+    let html = plain(&graph());
+    let script = html.split_once("<script>").unwrap().1;
+    assert!(script.contains("if (name === 'Before' && !el.dataset.before)"));
+    assert!(script.contains("el.dataset.tone = 'neutral'"));
+    assert!(script.contains("el.dataset[side + 'Tone']"));
+    assert!(script.contains("No earlier result recorded"));
+    assert!(script.contains("el.toggleAttribute('data-change', name !== 'Before')"));
+}
+
+#[test]
+fn simple_before_preserves_a_recorded_finding() {
+    let mut doc = scanned(good());
+    doc["diff"]["entries"][0]["base"]["state"] = json!("StaticCandidate");
+    let html = plain(&doc);
+    assert!(html.contains(r#"data-before="Needs a look" data-before-tone="amber""#));
+    assert!(html.contains("el.dataset[side] || el.dataset.diff"));
+}
+
+#[test]
+fn simple_requires_a_matching_unresolved_line_for_moved_or_deleted_dependencies() {
+    let warning = "still imports a deleted or moved file";
+    for (change, kind) in [
+        ("renamed", "import"),
+        ("deleted", "passage"),
+        ("deleted", "import"),
+    ] {
+        let mut doc = scanned(graph());
+        doc["diff"] = Value::Null;
+        let graph = &mut doc["graph"];
+        graph["nodes"][0]["change"] = json!(change);
+        graph["edges"][0]["side"] = json!("base");
+        graph["edges"][0]["kind"] = json!(kind);
+        if change == "renamed" {
+            graph["nodes"][0]["old_path"] = json!("src/old.ts");
+        }
+        if kind == "passage" {
+            graph["nodes"][0]["path"] = json!("src/old.rs");
+            graph["nodes"][1]["path"] = json!("src/lib.rs");
+            graph["nodes"][1]["id"] = json!("src/lib.rs");
+            graph["edges"][0]["from"] = json!("src/lib.rs");
+            graph["nodes"][1]["language"] = json!("rust");
+        }
+        graph["unknown"] = json!([{"path":graph["nodes"][1]["path"],"side":"head","line":2,"reason":"unresolved_import"}]);
+        let output = plain(&doc);
+        assert!(output.contains(warning), "{change} {kind}");
+        assert!(output.contains(r#"class="node" data-open="n1" data-tone="amber""#));
+        assert!(!page(&doc).contains(warning));
+        for (pointer, value) in [
+            ("/graph/nodes/1/change", json!("modified")),
+            ("/graph/nodes/0/change", json!("modified")),
+            ("/graph/edges/0/side", json!("both")),
+            ("/graph/unknown/0/line", json!(3)),
+            ("/graph/unknown/0/side", json!("base")),
+            ("/graph/unknown/0/reason", json!("dynamic_import")),
+        ] {
+            let mut updated = doc.clone();
+            *updated.pointer_mut(pointer).unwrap() = value;
+            assert!(!plain(&updated).contains(warning), "{pointer}");
+        }
+    }
+}
+
+#[test]
+fn simple_counts_both_names_of_an_unstaged_move_once() {
+    let mut doc = scanned(graph());
+    doc["graph"]["nodes"][0]["change"] = json!("renamed");
+    doc["graph"]["nodes"][0]["old_path"] = json!("src/old.ts");
+    doc["git_changes"] = json!([{"path":"src/old.ts","status":"D"}]);
+    let front = opening(&doc);
+    assert!(front.contains("1 file changed, 1 file depends on it"));
+    assert!(!front.contains("not read"));
+
+    // The importer was updated along with the move.
+    doc["graph"]["nodes"][1]["hop"] = json!(0);
+    doc["graph"]["nodes"][1]["change"] = json!("modified");
+    doc["graph"]["counts"]["files_changed"] = json!(2);
+    doc["graph"]["counts"]["callers_hop1"] = json!(0);
+    doc["git_changes"] = json!([{"path":"src/old.ts","status":"D"},{"path":"b.ts","status":"M"}]);
+    let front = opening(&doc);
+    assert!(front.contains("2 files changed, no file found that depends on them"));
+    assert!(!front.contains("not read"));
+}
+
+#[test]
+fn simple_counts_mode_changes_without_claiming_the_file_was_unread() {
+    let mut doc = scanned(graph());
+    doc["git_changes"] = json!([{"path":"run.sh","status":"M"},{"path":"src/a.ts","status":"M"}]);
+    doc["guard"] = json!([{"path":"unrelated.lock","reason":"lockfile"}]);
+    let front = opening(&doc);
+    assert!(front.contains("2 files changed, 1 file depends on them"));
+    assert!(!front.contains("not read"));
+
+    doc["graph"]["nodes"] = json!([]);
+    doc["graph"]["edges"] = json!([]);
+    doc["graph"]["counts"]["files_changed"] = json!(0);
+    doc["graph"]["counts"]["callers_hop1"] = json!(0);
+    doc["diff"]["entries"] = json!([]);
+    doc["git_changes"] = json!([{"path":"run.sh","status":"M"}]);
+    let front = opening(&doc);
+    assert!(front.contains("1 file changed, no change of text found"));
+    assert!(!front.contains("not read"));
+    doc["git_changes"] = json!([{"path":"run.sh"},{"path":"other.sh"}]);
+    assert!(opening(&doc).contains("2 files changed, no change of text found"));
+    doc["guard"] = json!([{"path":"other.sh","reason":"too_large"}]);
+    let front = opening(&doc);
+    assert!(front.contains("2 files changed, not read"));
+    assert!(front.contains("Changed but not read · <code>other.sh</code>"));
+    assert!(!front.contains("run.sh"));
+}
+
+#[test]
+fn simple_does_not_add_omitted_graph_nodes_twice() {
+    let mut doc = scanned(good());
+    doc["graph"]["counts"]["files_changed"] = json!(2001);
+    doc["graph"]["unknown"] = json!([{"reason":"limit","path":"last.ts","side":"head"}]);
+    doc["git_changes"] = json!([{"path":"last.ts","status":"M"}]);
+    let front = opening(&doc);
+    assert!(front.contains("at least 2001 files changed"));
+    assert!(!front.contains("2002 files changed"));
+    assert!(!front.contains("not read"));
+}
+
+#[test]
+fn simple_includes_git_only_changes_at_the_exact_graph_limit() {
+    let mut doc = scanned(good());
+    doc["graph"]["nodes"] = Value::Array(
+        (0..2000)
+            .map(|i| {
+                let path = format!("src/{i}.ts");
+                json!({"id":path,"path":path,"hop":0,"change":"modified","importers_state":"read"})
+            })
+            .collect(),
+    );
+    doc["graph"]["counts"]["files_changed"] = json!(2000);
+    doc["diff"]["entries"] = json!([]);
+    doc["git_changes"] = json!([{"path":"src/9.ts"},{"path":"run.sh"}]);
+    let front = opening(&doc);
+    assert!(front.contains("2001 files changed, no file found that depends on them"));
+    assert!(!front.contains("at least"));
+    assert!(!front.contains("not read"));
+}
+
+#[test]
+fn drawer_importer_counts_respect_graph_depth_and_passages() {
+    for (language, path, hop, exact) in [
+        ("python", "pkg/__init__.py", 1, false),
+        ("rust", "src/m.rs", 1, false),
+        ("typescript", "c.ts", 2, false),
+        ("typescript", "b.ts", 1, true),
+        ("go", "b.go", 1, true),
+        ("python", "pkg/__init__.py", 0, true),
+        ("rust", "src/m.rs", 0, true),
+    ] {
+        let mut doc = scanned(good());
+        let g = &mut doc["graph"];
+        let mut subject = g["nodes"][0].clone();
+        subject["id"] = json!(path);
+        subject["path"] = json!(path);
+        subject["language"] = json!(language);
+        subject["hop"] = json!(hop);
+        if hop != 0 {
+            subject["change"] = json!("none");
+        }
+        let mut caller = subject.clone();
+        caller["id"] = json!("caller");
+        caller["path"] = json!("caller");
+        caller["change"] = json!("none");
+        caller["hop"] = json!(1);
+        g["nodes"] = json!([subject, caller]);
+        // Only the head contains a direct import. A passage alone is not one.
+        g["edges"] = json!([{"from":"caller","to":path,"kind":"import","side":"head","line":2}]);
+        if matches!(language, "python" | "rust") && hop == 1 {
+            g["edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"from":"caller","to":path,"kind":"passage","side":"base","line":1}));
+        }
+        let (before, after) = if exact {
+            ("No importers found", "1 file imports it")
+        } else {
+            (
+                "Importers not determined",
+                "at least 1 file imports it; other importers not determined",
+            )
+        };
+        for output in [page(&doc), plain(&doc)] {
+            let drawer = output
+                .split_once(r#"<template id="n0">"#)
+                .unwrap()
+                .1
+                .split_once("</template>")
+                .unwrap()
+                .0;
+            for (side, expected) in [("Before", before), ("After", after)] {
+                assert!(
+                    drawer.contains(&format!("<p>{side}</p><p>{expected}</p>")),
+                    "{path} at hop {hop}: {drawer}"
+                );
+            }
+        }
+    }
 }
