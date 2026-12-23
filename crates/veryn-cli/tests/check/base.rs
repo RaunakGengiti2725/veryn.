@@ -9,6 +9,7 @@
 use super::Repo;
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
@@ -1638,6 +1639,190 @@ fn stand_in(w: &mut Work, command: &str, answer: &str) {
         .chain(std::env::split_paths(&path));
     let paths = std::env::join_paths(paths).unwrap();
     w.env.push(("PATH", paths.into_string().unwrap()));
+}
+
+/// A `git` that writes down every listing. As soon as it has answered one that asks for `word`,
+/// it changes the index, as another program could do at that moment.
+fn change_after(w: &mut Work, word: &str, change: &str) {
+    let log = w.at(".git/listings");
+    let answer = format!(
+        "REAL_GIT \"$@\"; code=$?; \
+         case \"$*\" in *--stage*|*--others*) echo \"$*\" >> '{0}';; esac; \
+         case \"$*\" in *{word}*) REAL_GIT {change} > '{0}.change' 2>&1;; esac; \
+         exit $code",
+        log.display()
+    );
+    stand_in(w, "ls-files", &answer);
+}
+
+/// The fields of two reports that are not equal.
+fn differences(one: &Output, other: &Output) -> Vec<String> {
+    let doc = |out: &Output| serde_json::from_slice::<Value>(&out.stdout);
+    let (Ok(one), Ok(other)) = (doc(one), doc(other)) else {
+        return vec!["no report".into()];
+    };
+    let (one, other) = (one.as_object().unwrap(), other.as_object().unwrap());
+    let keys: BTreeSet<_> = one.keys().chain(other.keys()).collect();
+    keys.into_iter()
+        .filter(|key| one.get(*key) != other.get(*key))
+        .cloned()
+        .collect()
+}
+
+/// A new file without its permission check lies in the folder all the time. Between two answers
+/// of Git it could move from the untracked files to the index or back, and be in neither.
+#[test]
+fn a_new_file_is_found_while_the_index_changes() {
+    let text = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/ts/label_exit_twin/src/workspace.ts");
+    let text = fs::read(text).unwrap();
+    let row = |(word, change, staged): (&str, &str, bool), branch: bool, form: &str| {
+        let mut w = Work::new(|_| {});
+        if branch {
+            w.leave_main();
+        }
+        let harmless = fs::read_to_string(w.at("src/db.ts")).unwrap() + "\n";
+        w.write("src/db.ts", harmless);
+        if branch {
+            w.commit(&["src/db.ts"]);
+        }
+        w.write("src/extra.ts", &text);
+        if staged {
+            w.git(&["add", "src/extra.ts"]);
+        }
+        let recorded = |w: &Work| !w.git(&["ls-files", "src/extra.ts"]).is_empty();
+        assert_eq!(recorded(&w), staged);
+        let quiet = w.veryn(&[form]);
+        assert_eq!(quiet.status.code(), Some(3), "{quiet:?}");
+        change_after(&mut w, word, change);
+        let out = w.veryn(&[form]);
+
+        let mut wrong = Vec::new();
+        if out.status.code() != quiet.status.code() {
+            wrong.push(format!("the exit code is {:?}", out.status.code()));
+        }
+        if form == "--json" {
+            // Only the later question about the last commit sees the change.
+            let differ = differences(&quiet, &out);
+            if differ != ["git_changes"] {
+                wrong.push(format!("the reports differ in {differ:?}"));
+            }
+        } else if out.stdout != quiet.stdout {
+            let text = String::from_utf8_lossy(&out.stdout);
+            wrong.push(format!("the text is {text:?}"));
+        }
+        // Without these two the row has tried nothing.
+        let listings = fs::read_to_string(w.at(".git/listings")).unwrap_or_default();
+        if listings.lines().count() != 1 {
+            wrong.push(format!("the listings are {listings:?}"));
+        }
+        if recorded(&w) == staged {
+            wrong.push("the index has not changed".into());
+        }
+        let place = if branch { "a branch" } else { "an edit" };
+        (!wrong.is_empty()).then(|| format!("{change}, {place}, {form}: {}", wrong.join("; ")))
+    };
+    let failures: Vec<_> = thread::scope(|scope| {
+        let mut runs = Vec::new();
+        for change in [
+            ("--stage", "add src/extra.ts", false),
+            ("--others", "rm --cached src/extra.ts", true),
+        ] {
+            for branch in [true, false] {
+                for form in ["--json", "--agent"] {
+                    runs.push(scope.spawn(move || row(change, branch, form)));
+                }
+            }
+        }
+        runs.into_iter()
+            .filter_map(|run| run.join().expect("a row stopped"))
+            .collect()
+    });
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Path and change of every changed file on the map.
+fn on_the_map(doc: &Value) -> BTreeSet<(String, String)> {
+    let nodes = doc["graph"]["nodes"].as_array().unwrap().iter();
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    nodes
+        .filter(|node| node["change"] != "none")
+        .map(|node| (text(&node["path"]), text(&node["change"])))
+        .collect()
+}
+
+#[test]
+fn a_file_is_known_or_new_whatever_its_name_looks_like() {
+    // The last name is a whole row of the index, and that row names another file.
+    let names = |kind: &str, digit: &str| {
+        [
+            format!("tab\t{kind}.ts"),
+            format!("line\n{kind}.ts"),
+            format!("? {kind}.ts"),
+            format!("H 100644 {kind}.ts"),
+            format!("H 100644 {} 0\tsrc/auth.ts", digit.repeat(40)),
+        ]
+    };
+    let (known, new) = (names("known", "1"), names("new", "2"));
+    let w = Work::new(|w| known.iter().for_each(|name| w.write(name, FIRST)));
+    for name in known.iter().chain(&new) {
+        w.write(name, OTHER);
+    }
+    let (_, doc) = w.json(&["--json"]);
+    let wanted = known.map(|name| (name, "modified".to_owned()));
+    let wanted = wanted
+        .into_iter()
+        .chain(new.map(|name| (name, "added".to_owned())));
+    assert_eq!(on_the_map(&doc), wanted.collect());
+}
+
+#[test]
+fn an_ignored_file_counts_only_if_the_index_holds_it() {
+    let w = Work::new(|w| {
+        w.write(".gitignore", "*.local.ts\n");
+        w.write("src/.gitignore", "inner.ts\n");
+        w.write("src/known.local.ts", FIRST);
+        w.git(&["add", "--force", "src/known.local.ts"]);
+    });
+    w.write(".git/info/exclude", "clone.ts\n");
+    w.write(".git/home/.config/git/ignore", "home.ts\n");
+    for name in ["known.local", "new", "new.local", "inner", "clone", "home"] {
+        w.write(&format!("src/{name}.ts"), OTHER);
+    }
+    let (_, doc) = w.json(&["--json"]);
+    let wanted = [("src/known.local.ts", "modified"), ("src/new.ts", "added")];
+    let wanted = wanted.map(|(name, change)| (name.to_owned(), change.to_owned()));
+    assert_eq!(on_the_map(&doc), BTreeSet::from(wanted));
+}
+
+#[test]
+fn an_unmerged_index_is_refused_also_beside_a_new_file() {
+    let w = Work::new(|w| w.write("docs/a.ts", FIRST));
+    let base = w.git(&["write-tree"]);
+    let [theirs, ours] = [OTHER, "export const fourth = 4;\n"].map(|text| {
+        w.write("docs/a.ts", text);
+        w.git(&["add", "docs/a.ts"]);
+        w.git(&["write-tree"])
+    });
+    w.git(&["read-tree", "-i", "-m", &base, &ours, &theirs]);
+    assert_eq!(w.git(&["ls-files", "--unmerged"]).lines().count(), 3);
+    w.write("docs/new.ts", OTHER);
+    let forms: [&[&str]; 5] = [
+        &["--json"],
+        &["--agent"],
+        &[],
+        &["check"],
+        &["check", "--staged"],
+    ];
+    for args in forms {
+        let out = w.veryn(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("resolve conflicts before"),
+            "{args:?} {error}"
+        );
+    }
 }
 
 #[test]
